@@ -13,11 +13,18 @@ namespace RvtMcp.Plugin
         public bool Success { get; set; }
         public object Data { get; set; }
         public string Error { get; set; }
+        public string ErrorCode { get; set; }
+        public System.Threading.Tasks.Task<CommandResult> DeferredTask { get; private set; }
+
+        public bool IsDeferred => DeferredTask != null;
 
         public static CommandResult Ok(object data) =>
             new CommandResult { Success = true, Data = data };
 
-        public static CommandResult Fail(string error) =>
-            new CommandResult { Success = false, Error = error };
+        public static CommandResult Fail(string error, string errorCode = null) =>
+            new CommandResult { Success = false, Error = error, ErrorCode = errorCode };
+
+        public static CommandResult Defer(System.Threading.Tasks.Task<CommandResult> task) =>
+            new CommandResult { DeferredTask = task };
     }
 }

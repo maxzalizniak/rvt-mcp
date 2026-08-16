@@ -8,4 +8,13 @@
     <VendorId>bimwright</VendorId>
     <VendorDescription>Revit MCP Gateway</VendorDescription>
   </AddIn>
+  <AddIn Type="Command">
+    <Text>RvtMcp Document Lifecycle Bridge</Text>
+    <Description>Internal bridge used by rvt-mcp document lifecycle tools.</Description>
+    <Assembly>RvtMcp\RvtMcp.Plugin.dll</Assembly>
+    <FullClassName>RvtMcp.Plugin.Commands.DocumentLifecycleBridgeCommand</FullClassName>
+    <AddInId>{D17C9B4A-4E8F-4E02-8E28-7A1C4F6047A2}</AddInId>
+    <VendorId>bimwright</VendorId>
+    <VendorDescription>Revit MCP Gateway</VendorDescription>
+  </AddIn>
 </RevitAddIns>

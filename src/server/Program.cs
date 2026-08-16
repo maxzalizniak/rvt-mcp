@@ -507,7 +507,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
             }
         }
 
-        public static async Task<JObject> SendToRevit(string command, object parameters = null)
+        public static async Task<JObject> SendToRevit(string command, object parameters = null, int timeoutSeconds = 60)
         {
             EnsureConnected();
 
@@ -520,7 +520,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
             var sw = System.Diagnostics.Stopwatch.StartNew();
             _writer.WriteLine(request);
 
-            var timeoutTask = Task.Delay(TimeSpan.FromSeconds(60));
+            var timeoutTask = Task.Delay(TimeSpan.FromSeconds(timeoutSeconds));
             var completedTask = await Task.WhenAny(tcs.Task, timeoutTask);
 
             if (completedTask == timeoutTask)
@@ -528,9 +528,9 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                 _pending.TryRemove(id, out _);
                 sw.Stop();
                 var paramsStr = parameters != null ? JsonConvert.SerializeObject(parameters, RequestJsonSettings) : null;
-                Session?.RecordCall(command, paramsStr, false, sw.ElapsedMilliseconds, "Timeout (60s)");
+                Session?.RecordCall(command, paramsStr, false, sw.ElapsedMilliseconds, $"Timeout ({timeoutSeconds}s)");
                 UsageLogger?.RecordToolCall(command, paramsStr, false);
-                throw new TimeoutException("Request timed out (60s). Revit may be in a modal dialog.");
+                throw new TimeoutException($"Request timed out ({timeoutSeconds}s). Revit may be in a modal dialog.");
             }
 
             sw.Stop();
@@ -562,6 +562,76 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
     // ToolGateway.SendToRevit with a catch-all that surfaces the error to the
     // MCP client as plain text instead of throwing.
     // =====================================================================
+
+    [McpServerToolType, Toolset("documents")]
+    public class DocumentTools
+    {
+        [McpServerTool(Name = "revit_list_documents", ReadOnly = true, Idempotent = true), System.ComponentModel.Description("List every document open in the connected Revit process, including active, modified, read-only, workshared, and family-document state.")]
+        public static async Task<string> ListDocuments()
+        {
+            try
+            {
+                var result = await ToolGateway.SendToRevit("list_documents");
+                return JsonConvert.SerializeObject(result, Formatting.Indented);
+            }
+            catch (Exception ex) { return $"Error: {ex.Message}"; }
+        }
+
+        [McpServerTool(Name = "revit_activate_document", Destructive = false), System.ComponentModel.Description("Activate a local non-workshared .rvt project that is already open in the connected Revit process. Provide exactly one identifier: its absolute path or exact title. Use revit_list_documents first when titles may be ambiguous.")]
+        public static async Task<string> ActivateDocument(string path = "", string title = "")
+        {
+            try
+            {
+                var result = await ToolGateway.SendToRevit("activate_document", new { path, title }, 180);
+                return JsonConvert.SerializeObject(result, Formatting.Indented);
+            }
+            catch (Exception ex) { return $"Error: {ex.Message}"; }
+        }
+
+        [McpServerTool(Name = "revit_create_project", Destructive = false), System.ComponentModel.Description("Create a local non-workshared Revit project from a local .rte template or without a template in metric/imperial units, save it, and activate it. If output_path is omitted, a unique test RVT is created under the system temp directory.")]
+        public static async Task<string> CreateProject(string template_path = "", string unit_system = "metric", string output_path = "", bool overwrite = false)
+        {
+            try
+            {
+                var result = await ToolGateway.SendToRevit("create_project", new { template_path, unit_system, output_path, overwrite }, 180);
+                return JsonConvert.SerializeObject(result, Formatting.Indented);
+            }
+            catch (Exception ex) { return $"Error: {ex.Message}"; }
+        }
+
+        [McpServerTool(Name = "revit_open_document", Destructive = false), System.ComponentModel.Description("Open and activate an existing local non-workshared .rvt document. Cloud, workshared, and network paths are rejected in v1.")]
+        public static async Task<string> OpenDocument(string path)
+        {
+            try
+            {
+                var result = await ToolGateway.SendToRevit("open_document", new { path }, 180);
+                return JsonConvert.SerializeObject(result, Formatting.Indented);
+            }
+            catch (Exception ex) { return $"Error: {ex.Message}"; }
+        }
+
+        [McpServerTool(Name = "revit_save_document", Destructive = false), System.ComponentModel.Description("Save the active local non-workshared Revit project, optionally to a new local .rvt path.")]
+        public static async Task<string> SaveDocument(string output_path = "", bool overwrite = false, bool compact = true)
+        {
+            try
+            {
+                var result = await ToolGateway.SendToRevit("save_document", new { output_path, overwrite, compact });
+                return JsonConvert.SerializeObject(result, Formatting.Indented);
+            }
+            catch (Exception ex) { return $"Error: {ex.Message}"; }
+        }
+
+        [McpServerTool(Name = "revit_close_document", Destructive = true), System.ComponentModel.Description("Close the active local non-workshared Revit project. A modified document is never closed without saving; use save=true or save it first.")]
+        public static async Task<string> CloseDocument(bool save = true)
+        {
+            try
+            {
+                var result = await ToolGateway.SendToRevit("close_document", new { save }, 180);
+                return JsonConvert.SerializeObject(result, Formatting.Indented);
+            }
+            catch (Exception ex) { return $"Error: {ex.Message}"; }
+        }
+    }
 
     [McpServerToolType, Toolset("query")]
     public class QueryTools

@@ -178,6 +178,7 @@ namespace RvtMcp.Plugin
 
         private void OnIdling(object sender, IdlingEventArgs e)
         {
+            DocumentLifecycleCoordinator.OnIdling(sender as UIApplication);
             _idlingUpdater?.Update(IsTransportRunning, Transport, SessionLog, ToastEnabled);
         }
 

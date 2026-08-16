@@ -51,6 +51,13 @@ namespace RvtMcp.Plugin
             Register(new Handlers.TagAllRoomsHandler());
             // Phase 6: Dynamic Code
             Register(new Handlers.SendCodeToRevitHandler());
+            // Document lifecycle (works even when no document is active)
+            Register(new Handlers.ListDocumentsHandler());
+            Register(new Handlers.ActivateDocumentHandler());
+            Register(new Handlers.CreateProjectHandler());
+            Register(new Handlers.OpenDocumentHandler());
+            Register(new Handlers.SaveDocumentHandler());
+            Register(new Handlers.CloseDocumentHandler());
             // Phase 7: Views & Sheets
             Register(new Handlers.CreateViewHandler());
             Register(new Handlers.PlaceViewOnSheetHandler());

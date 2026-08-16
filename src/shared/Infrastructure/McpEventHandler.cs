@@ -145,6 +145,19 @@ namespace RvtMcp.Plugin
                     }
 
                     var result = command.Execute(app, request.ParamsJson);
+                    if (result.IsDeferred)
+                    {
+                        result.DeferredTask.ContinueWith(task =>
+                        {
+                            var completed = task.Status == TaskStatus.RanToCompletion
+                                ? task.Result
+                                : CommandResult.Fail(
+                                    task.Exception?.GetBaseException().Message ?? "Deferred Revit operation was cancelled.",
+                                    "DEFERRED_OPERATION_FAILED");
+                            CompleteDeferredRequest(request, command.Description, completed, sw);
+                        }, TaskScheduler.Default);
+                        continue;
+                    }
                     sw.Stop();
                     // responseData is the redacted view used ONLY for session log + summary.
                     // The wire response (below) uses result.Data raw so the agent sees real values.
@@ -196,7 +209,8 @@ namespace RvtMcp.Plugin
                         id = request.Id,
                         success = result.Success,
                         data = result.Data,
-                        error = resultError
+                        error = resultError,
+                        error_code = result.ErrorCode
                     });
 
                     var sizeWarning = ResponseSizeGuard.CheckResponse(
@@ -279,8 +293,60 @@ namespace RvtMcp.Plugin
 
         public string GetName() => "RvtMcp.McpEventHandler";
 
+        private void CompleteDeferredRequest(PendingRequest request, string commandDescription, CommandResult result, Stopwatch sw)
+        {
+            sw.Stop();
+            var responseData = McpResponsePrivacy.RedactDataForResponse(request.CommandName, result.Data);
+            string responseResultJson = null;
+            try { responseResultJson = responseData != null ? JsonConvert.SerializeObject(responseData) : null; }
+            catch { }
+            var sessionResult = responseResultJson != null && responseResultJson.Length > 10240
+                ? responseResultJson.Substring(0, 10240)
+                : responseResultJson;
+            var resultError = McpResponsePrivacy.RedactErrorForResponse(result.Error);
+
+            McpLogger.Log(request.CommandName, request.ParamsJson, result.Success,
+                          sw.ElapsedMilliseconds, resultError);
+            _sessionLog?.Add(new McpCallEntry
+            {
+                ToolName = request.CommandName,
+                ParamsJson = request.ParamsJson,
+                Success = result.Success,
+                DurationMs = sw.ElapsedMilliseconds,
+                ErrorMessage = resultError,
+                ResultJson = sessionResult,
+                ToolDescription = commandDescription,
+                Summary = SummaryGenerator.Generate(request.CommandName, request.ParamsJson,
+                                                     sessionResult, result.Success, resultError)
+            });
+
+            var response = JsonConvert.SerializeObject(new
+            {
+                id = request.Id,
+                success = result.Success,
+                data = result.Data,
+                error = resultError,
+                error_code = result.ErrorCode
+            });
+            var sizeWarning = ResponseSizeGuard.CheckResponse(
+                request.CommandName, response, (result.Data as JObject)?.Count ?? 0);
+            if (sizeWarning != null) Console.Error.WriteLine(sizeWarning);
+            request.Tcs.TrySetResult(response);
+
+            try
+            {
+                _toastNotifier?.OnCompleted(request.CommandName, request.ParamsJson, responseResultJson,
+                    result.Success, resultError, sw.ElapsedMilliseconds, commandDescription);
+            }
+            catch (Exception toastEx)
+            {
+                App.DebugLog("McpToastNotifier.OnCompleted failed (deferred): " + toastEx.Message);
+            }
+        }
+
         public void CancelAll()
         {
+            DocumentLifecycleCoordinator.CancelPending("Revit MCP is shutting down.");
             while (_queue.TryDequeue(out var request))
             {
                 request.Tcs.TrySetCanceled();
