@@ -27,6 +27,7 @@ namespace RvtMcp.Plugin
         private ExternalEvent _externalEvent;
         private CommandDispatcher _dispatcher;
         private IdlingUpdater _idlingUpdater;
+        private HistoryWindow _historyWindow;
         private BakeInboxWindow _bakeInboxWindow;
         private UIControlledApplication _ribbonApplication;
 
@@ -76,6 +77,7 @@ namespace RvtMcp.Plugin
             application.Idling -= OnIdling;
             application.ControlledApplication.DocumentClosing -= DocumentLifecycleCoordinator.OnDocumentClosing;
             application.ControlledApplication.DocumentClosed -= DocumentLifecycleCoordinator.OnDocumentClosed;
+            _historyWindow?.Close();
             _bakeInboxWindow?.Close();
 
             StopTransport();
@@ -137,8 +139,19 @@ namespace RvtMcp.Plugin
 
         public void ShowOrFocusHistoryWindow()
         {
-            // History window is not yet implemented for Revit 2025.
-            // ShowHistoryCommand calls this — stub to prevent compile error.
+            if (_historyWindow == null || !_historyWindow.IsLoaded)
+            {
+                _historyWindow = new HistoryWindow(SessionLog, _dispatcher, _handler, _externalEvent);
+                _historyWindow.Show();
+            }
+            else if (!_historyWindow.IsVisible)
+            {
+                _historyWindow.Show();
+            }
+            else
+            {
+                _historyWindow.Activate();
+            }
         }
 
         public void ShowOrFocusBakeInboxWindow()
