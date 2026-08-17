@@ -287,6 +287,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
 - kei: get_active_project_db, query_kei_database, write_kei_database, import_project_equipment
 - meta: send_code_to_revit, batch_execute, list_available_targets, get_current_target, switch_target
 - lint: find_untagged_elements, get_model_warnings_summary
+- documents: revit_list_documents, revit_create_project, revit_open_document, revit_activate_document, revit_save_document, revit_close_document
 - toolbaker: list_baked_tools, run_baked_tool";
 
         private static IMcpServerBuilder RegisterToolsets(IMcpServerBuilder mcp, HashSet<string> enabled, RvtMcpConfig config)
@@ -317,6 +318,9 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
             if (enabled.Contains("lint"))       mcp = mcp.WithTools<LintTools>();
             if (enabled.Contains("structural")) mcp = mcp.WithTools<StructuralTools>();
             if (enabled.Contains("kei"))        mcp = mcp.WithTools<KeiTools>();
+            if (enabled.Contains("documents"))  mcp = mcp.WithTools<DocumentReadTools>();
+            if (enabled.Contains("documents") && config?.ReadOnlyOrDefault != true)
+                mcp = mcp.WithTools<DocumentWriteTools>();
             return mcp;
         }
 
@@ -349,6 +353,9 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
             if (enabled.Contains("lint"))       types.Add(typeof(LintTools));
             if (enabled.Contains("structural")) types.Add(typeof(StructuralTools));
             if (enabled.Contains("kei"))        types.Add(typeof(KeiTools));
+            if (enabled.Contains("documents"))  types.Add(typeof(DocumentReadTools));
+            if (enabled.Contains("documents") && config?.ReadOnlyOrDefault != true)
+                types.Add(typeof(DocumentWriteTools));
             return types.ToArray();
         }
     }
@@ -507,7 +514,11 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
             }
         }
 
-        public static async Task<JObject> SendToRevit(string command, object parameters = null, int timeoutSeconds = 60)
+        public static async Task<JObject> SendToRevit(
+            string command,
+            object parameters = null,
+            int timeoutSeconds = 60,
+            bool preserveErrorEnvelope = false)
         {
             EnsureConnected();
 
@@ -551,6 +562,17 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                 var error = response.Value<string>("error") ?? "Unknown error from Revit";
                 Session?.RecordCall(command, paramsJson, false, sw.ElapsedMilliseconds, error);
                 UsageLogger?.RecordToolCall(command, paramsJson, false);
+                if (preserveErrorEnvelope)
+                {
+                    var envelope = new JObject
+                    {
+                        ["success"] = false,
+                        ["error"] = error
+                    };
+                    if (response["error_code"] != null) envelope["error_code"] = response["error_code"];
+                    if (response["data"] != null) envelope["data"] = response["data"];
+                    return envelope;
+                }
                 throw new InvalidOperationException(error);
             }
         }
@@ -564,36 +586,40 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
     // =====================================================================
 
     [McpServerToolType, Toolset("documents")]
-    public class DocumentTools
+    public class DocumentReadTools
     {
         [McpServerTool(Name = "revit_list_documents", ReadOnly = true, Idempotent = true), System.ComponentModel.Description("List every document open in the connected Revit process, including active, modified, read-only, workshared, and family-document state.")]
         public static async Task<string> ListDocuments()
         {
             try
             {
-                var result = await ToolGateway.SendToRevit("list_documents");
+                var result = await ToolGateway.SendToRevit("list_documents", preserveErrorEnvelope: true);
                 return JsonConvert.SerializeObject(result, Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
         }
+    }
 
+    [McpServerToolType, Toolset("documents")]
+    public class DocumentWriteTools
+    {
         [McpServerTool(Name = "revit_activate_document", Destructive = false), System.ComponentModel.Description("Activate a local non-workshared .rvt project that is already open in the connected Revit process. Provide exactly one identifier: its absolute path or exact title. Use revit_list_documents first when titles may be ambiguous.")]
         public static async Task<string> ActivateDocument(string path = "", string title = "")
         {
             try
             {
-                var result = await ToolGateway.SendToRevit("activate_document", new { path, title }, 180);
+                var result = await ToolGateway.SendToRevit("activate_document", new { path, title }, 180, preserveErrorEnvelope: true);
                 return JsonConvert.SerializeObject(result, Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
         }
 
-        [McpServerTool(Name = "revit_create_project", Destructive = false), System.ComponentModel.Description("Create a local non-workshared Revit project from a local .rte template or without a template in metric/imperial units, save it, and activate it. If output_path is omitted, a unique test RVT is created under the system temp directory.")]
+        [McpServerTool(Name = "revit_create_project", Destructive = true), System.ComponentModel.Description("Create a local non-workshared Revit project from a local .rte template or without a template in metric/imperial units, save it, and activate it. If output_path is omitted, a unique test RVT is created under the system temp directory. overwrite=true may replace an existing file.")]
         public static async Task<string> CreateProject(string template_path = "", string unit_system = "metric", string output_path = "", bool overwrite = false)
         {
             try
             {
-                var result = await ToolGateway.SendToRevit("create_project", new { template_path, unit_system, output_path, overwrite }, 180);
+                var result = await ToolGateway.SendToRevit("create_project", new { template_path, unit_system, output_path, overwrite }, 180, preserveErrorEnvelope: true);
                 return JsonConvert.SerializeObject(result, Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
@@ -604,18 +630,18 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
         {
             try
             {
-                var result = await ToolGateway.SendToRevit("open_document", new { path }, 180);
+                var result = await ToolGateway.SendToRevit("open_document", new { path }, 180, preserveErrorEnvelope: true);
                 return JsonConvert.SerializeObject(result, Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
         }
 
-        [McpServerTool(Name = "revit_save_document", Destructive = false), System.ComponentModel.Description("Save the active local non-workshared Revit project, optionally to a new local .rvt path.")]
+        [McpServerTool(Name = "revit_save_document", Destructive = true), System.ComponentModel.Description("Save the active local non-workshared Revit project, optionally to a new local .rvt path. overwrite=true may replace an existing file.")]
         public static async Task<string> SaveDocument(string output_path = "", bool overwrite = false, bool compact = true)
         {
             try
             {
-                var result = await ToolGateway.SendToRevit("save_document", new { output_path, overwrite, compact });
+                var result = await ToolGateway.SendToRevit("save_document", new { output_path, overwrite, compact }, preserveErrorEnvelope: true);
                 return JsonConvert.SerializeObject(result, Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
@@ -626,7 +652,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
         {
             try
             {
-                var result = await ToolGateway.SendToRevit("close_document", new { save }, 180);
+                var result = await ToolGateway.SendToRevit("close_document", new { save }, 180, preserveErrorEnvelope: true);
                 return JsonConvert.SerializeObject(result, Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }

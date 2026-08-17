@@ -158,6 +158,48 @@ namespace RvtMcp.Tests
             Assert.DoesNotContain("\"name\": \"revit_bake_tool\"", captured);
         }
 
+        [Fact]
+        public void Documents_toolset_exposes_all_six_public_tools()
+        {
+            var captured = CaptureToolsList(new RvtMcpConfig
+            {
+                Toolsets = new System.Collections.Generic.List<string> { "documents" }
+            });
+            var expected = new[]
+            {
+                "revit_list_documents", "revit_activate_document", "revit_create_project",
+                "revit_open_document", "revit_save_document", "revit_close_document"
+            };
+            foreach (var name in expected) Assert.Contains($"\"name\": \"{name}\"", captured);
+            Assert.Contains("\"tool_count\": 6", captured);
+        }
+
+        [Fact]
+        public void Read_only_documents_toolset_exposes_only_list()
+        {
+            var captured = CaptureToolsList(new RvtMcpConfig
+            {
+                ReadOnly = true,
+                Toolsets = new System.Collections.Generic.List<string> { "documents" }
+            });
+            Assert.Contains("\"tool_count\": 1", captured);
+            Assert.Contains("\"name\": \"revit_list_documents\"", captured);
+            Assert.DoesNotContain("\"name\": \"revit_open_document\"", captured);
+            Assert.DoesNotContain("\"name\": \"revit_save_document\"", captured);
+            Assert.DoesNotContain("\"name\": \"revit_close_document\"", captured);
+        }
+
+        [Theory]
+        [InlineData("CreateProject")]
+        [InlineData("SaveDocument")]
+        [InlineData("CloseDocument")]
+        public void File_replacing_or_closing_document_tools_are_destructive(string methodName)
+        {
+            var method = typeof(RvtMcp.Server.DocumentWriteTools).GetMethod(methodName)!;
+            var attribute = method.GetCustomAttribute<McpServerToolAttribute>()!;
+            Assert.True(attribute.Destructive);
+        }
+
         private static string CaptureToolsList(RvtMcpConfig config)
         {
             // ToolsetFilter is a public type in Server — gives a stable handle to the

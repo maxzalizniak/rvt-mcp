@@ -1,6 +1,7 @@
 using System;
 using Autodesk.Revit.UI;
 using Autodesk.Revit.UI.Events;
+using Autodesk.Revit.DB.Events;
 using RvtMcp.Plugin.Views;
 using RvtMcp.Plugin.Views.Toast;
 
@@ -63,6 +64,8 @@ namespace RvtMcp.Plugin
 
             _idlingUpdater = new IdlingUpdater(ribbonResult);
             application.Idling += OnIdling;
+            application.ControlledApplication.DocumentClosing += DocumentLifecycleCoordinator.OnDocumentClosing;
+            application.ControlledApplication.DocumentClosed += DocumentLifecycleCoordinator.OnDocumentClosed;
             DebugLog("OnStartup: END");
 
             return Result.Succeeded;
@@ -71,6 +74,8 @@ namespace RvtMcp.Plugin
         public Result OnShutdown(UIControlledApplication application)
         {
             application.Idling -= OnIdling;
+            application.ControlledApplication.DocumentClosing -= DocumentLifecycleCoordinator.OnDocumentClosing;
+            application.ControlledApplication.DocumentClosed -= DocumentLifecycleCoordinator.OnDocumentClosed;
             _bakeInboxWindow?.Close();
 
             StopTransport();

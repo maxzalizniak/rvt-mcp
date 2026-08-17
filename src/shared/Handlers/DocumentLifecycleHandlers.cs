@@ -8,29 +8,24 @@ using Newtonsoft.Json.Linq;
 
 namespace RvtMcp.Plugin.Handlers
 {
-    internal static class DocumentLifecycleValidation
+    internal static class DocumentLifecycleRevitValidation
     {
-        internal static string ValidateLocalPath(string path, string extension, bool mustExist)
-        {
-            if (string.IsNullOrWhiteSpace(path)) return "A path is required.";
-            if (!Path.IsPathRooted(path)) return "The path must be absolute.";
-            if (path.StartsWith(@"\\", StringComparison.Ordinal)) return "Network paths are not supported in v1.";
-            if (!string.Equals(Path.GetExtension(path), extension, StringComparison.OrdinalIgnoreCase))
-                return $"The path must use the {extension} extension.";
-            if (mustExist && !File.Exists(path)) return "The file does not exist.";
-            return null;
-        }
-
-        internal static string RejectWorkshared(string path)
+        internal static string RejectWorkshared(string path, out string errorCode)
         {
             try
             {
-                return BasicFileInfo.Extract(path).IsWorkshared
-                    ? "Workshared documents are not supported in v1."
-                    : null;
+                var rejection = DocumentWorksharingPolicy.GetRejection(BasicFileInfo.Extract(path).IsWorkshared);
+                if (rejection != null)
+                {
+                    errorCode = "WORKSHARED_NOT_SUPPORTED";
+                    return rejection;
+                }
+                errorCode = null;
+                return null;
             }
             catch (Exception ex)
             {
+                errorCode = "FILE_INSPECTION_FAILED";
                 return "Revit could not inspect the file: " + ex.Message;
             }
         }
@@ -68,7 +63,7 @@ namespace RvtMcp.Plugin.Handlers
         public CommandResult Execute(UIApplication app, string paramsJson)
         {
             var request = JObject.Parse(paramsJson);
-            var path = request.Value<string>("path")?.Trim();
+            var path = request.Value<string>("path");
             var title = request.Value<string>("title")?.Trim();
             var hasPath = !string.IsNullOrWhiteSpace(path);
             var hasTitle = !string.IsNullOrWhiteSpace(title);
@@ -78,9 +73,9 @@ namespace RvtMcp.Plugin.Handlers
 
             if (hasPath)
             {
-                var error = DocumentLifecycleValidation.ValidateLocalPath(path, ".rvt", false);
-                if (error != null) return CommandResult.Fail(error, "INVALID_DOCUMENT_PATH");
-                path = Path.GetFullPath(path);
+                var validation = DocumentLifecyclePathPolicy.Validate(path, ".rvt", true);
+                if (!validation.IsValid) return CommandResult.Fail(validation.Error, validation.ErrorCode);
+                path = validation.FullPath;
             }
 
             var matches = app.Application.Documents.Cast<Document>()
@@ -103,12 +98,15 @@ namespace RvtMcp.Plugin.Handlers
                 return CommandResult.Fail("Workshared documents are not supported in v1.", "WORKSHARED_NOT_SUPPORTED");
             if (string.IsNullOrWhiteSpace(target.PathName))
                 return CommandResult.Fail("Unsaved documents cannot be activated by the lifecycle bridge in v1.", "UNSAVED_DOCUMENT_NOT_SUPPORTED");
+            var targetPathValidation = DocumentLifecyclePathPolicy.Validate(target.PathName, ".rvt", true);
+            if (!targetPathValidation.IsValid)
+                return CommandResult.Fail(targetPathValidation.Error, targetPathValidation.ErrorCode);
 
             var active = app.ActiveUIDocument?.Document;
             if (DocumentLifecycleCoordinator.IsSameDocument(active, target))
                 return CommandResult.Ok(new { action = "activate", already_active = true, document = DocumentLifecycleCoordinator.DocumentSnapshot(target) });
 
-            return CommandResult.Defer(DocumentLifecycleCoordinator.QueueActivation(app, "activate", target.PathName));
+            return CommandResult.Defer(DocumentLifecycleCoordinator.QueueActivation(app, "activate", targetPathValidation.FullPath));
         }
     }
 
@@ -120,39 +118,43 @@ namespace RvtMcp.Plugin.Handlers
 
         public CommandResult Execute(UIApplication app, string paramsJson)
         {
-            var request = JObject.Parse(paramsJson);
-            var templatePath = request.Value<string>("template_path");
-            var outputPath = request.Value<string>("output_path");
-            var overwrite = request.Value<bool?>("overwrite") ?? false;
-            var units = request.Value<string>("unit_system") ?? "metric";
-
-            if (!string.IsNullOrWhiteSpace(templatePath))
-            {
-                var templateError = DocumentLifecycleValidation.ValidateLocalPath(templatePath, ".rte", true);
-                if (templateError != null) return CommandResult.Fail(templateError, "INVALID_TEMPLATE_PATH");
-            }
-
-            if (string.IsNullOrWhiteSpace(outputPath))
-            {
-                var directory = Path.Combine(Path.GetTempPath(), "RvtMcp", "Tests", Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(directory);
-                outputPath = Path.Combine(directory, "RvtMcp-Test.rvt");
-            }
-
-            var outputError = DocumentLifecycleValidation.ValidateLocalPath(outputPath, ".rvt", false);
-            if (outputError != null) return CommandResult.Fail(outputError, "INVALID_OUTPUT_PATH");
-            outputPath = Path.GetFullPath(outputPath);
-            if (File.Exists(outputPath) && !overwrite)
-                return CommandResult.Fail("The output file already exists; set overwrite=true to replace it.", "OUTPUT_EXISTS");
-
-            var parent = Path.GetDirectoryName(outputPath);
-            if (string.IsNullOrWhiteSpace(parent))
-                return CommandResult.Fail("The output directory is invalid.", "INVALID_OUTPUT_PATH");
-            Directory.CreateDirectory(parent);
-
             Document document = null;
             try
             {
+                var request = JObject.Parse(paramsJson);
+                var templatePath = request.Value<string>("template_path");
+                var outputPath = request.Value<string>("output_path");
+                var overwrite = request.Value<bool?>("overwrite") ?? false;
+                var units = request.Value<string>("unit_system") ?? "metric";
+
+                if (!string.IsNullOrWhiteSpace(templatePath))
+                {
+                    var templateValidation = DocumentLifecyclePathPolicy.Validate(templatePath, ".rte", true);
+                    if (!templateValidation.IsValid)
+                        return CommandResult.Fail(templateValidation.Error, templateValidation.ErrorCode);
+                    templatePath = templateValidation.FullPath;
+                    var templateError = DocumentLifecycleRevitValidation.RejectWorkshared(templatePath, out var templateErrorCode);
+                    if (templateError != null) return CommandResult.Fail(templateError, templateErrorCode);
+                }
+
+                if (string.IsNullOrWhiteSpace(outputPath))
+                {
+                    var directory = Path.Combine(Path.GetTempPath(), "RvtMcp", "Tests", Guid.NewGuid().ToString("N"));
+                    outputPath = Path.Combine(directory, "RvtMcp-Test.rvt");
+                }
+
+                var outputValidation = DocumentLifecyclePathPolicy.Validate(outputPath, ".rvt", false);
+                if (!outputValidation.IsValid)
+                    return CommandResult.Fail(outputValidation.Error, outputValidation.ErrorCode);
+                outputPath = outputValidation.FullPath;
+                if (File.Exists(outputPath) && !overwrite)
+                    return CommandResult.Fail("The output file already exists; set overwrite=true to replace it.", "OUTPUT_EXISTS");
+
+                var parent = Path.GetDirectoryName(outputPath);
+                if (string.IsNullOrWhiteSpace(parent))
+                    return CommandResult.Fail("The output directory is invalid.", "INVALID_OUTPUT_PATH");
+                Directory.CreateDirectory(parent);
+
                 document = string.IsNullOrWhiteSpace(templatePath)
                     ? app.Application.NewProjectDocument(string.Equals(units, "imperial", StringComparison.OrdinalIgnoreCase)
                         ? UnitSystem.Imperial
@@ -163,13 +165,29 @@ namespace RvtMcp.Plugin.Handlers
                 if (!document.Close(false))
                     return CommandResult.Fail("Revit did not close the background document after saving it.", "BACKGROUND_CLOSE_FAILED");
                 document = null;
-                return CommandResult.Defer(DocumentLifecycleCoordinator.QueueActivation(app, "create", outputPath));
+                return CommandResult.Defer(AttachCreatePartialResult(
+                    DocumentLifecycleCoordinator.QueueActivation(app, "create", outputPath), outputPath));
             }
             catch (Exception ex)
             {
                 try { document?.Close(false); } catch { }
                 return CommandResult.Fail(ex.Message, "CREATE_PROJECT_FAILED");
             }
+        }
+
+        private static async System.Threading.Tasks.Task<CommandResult> AttachCreatePartialResult(
+            System.Threading.Tasks.Task<CommandResult> activationTask, string outputPath)
+        {
+            var result = await activationTask.ConfigureAwait(false);
+            if (result.Success) return result;
+            result.Data = new
+            {
+                output_path = outputPath,
+                file_created = true,
+                activation_completed = false,
+                operation = result.Data
+            };
+            return result;
         }
     }
 
@@ -182,14 +200,14 @@ namespace RvtMcp.Plugin.Handlers
         public CommandResult Execute(UIApplication app, string paramsJson)
         {
             var path = JObject.Parse(paramsJson).Value<string>("path");
-            var error = DocumentLifecycleValidation.ValidateLocalPath(path, ".rvt", true);
-            if (error != null) return CommandResult.Fail(error, "INVALID_DOCUMENT_PATH");
-            path = Path.GetFullPath(path);
-            error = DocumentLifecycleValidation.RejectWorkshared(path);
-            if (error != null) return CommandResult.Fail(error, "WORKSHARED_NOT_SUPPORTED");
+            var validation = DocumentLifecyclePathPolicy.Validate(path, ".rvt", true);
+            if (!validation.IsValid) return CommandResult.Fail(validation.Error, validation.ErrorCode);
+            path = validation.FullPath;
+            var error = DocumentLifecycleRevitValidation.RejectWorkshared(path, out var errorCode);
+            if (error != null) return CommandResult.Fail(error, errorCode);
 
             var active = app.ActiveUIDocument?.Document;
-            if (active != null && string.Equals(active.PathName, path, StringComparison.OrdinalIgnoreCase))
+            if (active != null && DocumentLifecycleCoordinator.PathsEqual(active.PathName, path))
                 return CommandResult.Ok(new { action = "open", already_active = true, document = DocumentLifecycleCoordinator.DocumentSnapshot(active) });
 
             return CommandResult.Defer(DocumentLifecycleCoordinator.QueueActivation(app, "open", path));
@@ -215,21 +233,33 @@ namespace RvtMcp.Plugin.Handlers
             var compact = request.Value<bool?>("compact") ?? true;
             try
             {
-                if (string.IsNullOrWhiteSpace(outputPath))
+                string normalizedOutputPath = null;
+                if (!string.IsNullOrWhiteSpace(outputPath))
+                {
+                    var validation = DocumentLifecyclePathPolicy.Validate(outputPath, ".rvt", false);
+                    if (!validation.IsValid) return CommandResult.Fail(validation.Error, validation.ErrorCode);
+                    normalizedOutputPath = validation.FullPath;
+                }
+
+                var saveMode = DocumentSavePolicy.Resolve(document.PathName, normalizedOutputPath);
+                if (saveMode == DocumentSaveMode.SaveInPlace)
                 {
                     if (string.IsNullOrWhiteSpace(document.PathName))
                         return CommandResult.Fail("The document has no path; provide output_path.", "OUTPUT_PATH_REQUIRED");
-                    document.Save();
+                    var currentValidation = DocumentLifecyclePathPolicy.Validate(document.PathName, ".rvt", false);
+                    if (!currentValidation.IsValid)
+                        return CommandResult.Fail(currentValidation.Error, currentValidation.ErrorCode);
+                    document.Save(new SaveOptions { Compact = compact });
                 }
                 else
                 {
-                    var error = DocumentLifecycleValidation.ValidateLocalPath(outputPath, ".rvt", false);
-                    if (error != null) return CommandResult.Fail(error, "INVALID_OUTPUT_PATH");
-                    outputPath = Path.GetFullPath(outputPath);
-                    if (File.Exists(outputPath) && !overwrite && !string.Equals(outputPath, document.PathName, StringComparison.OrdinalIgnoreCase))
+                    if (File.Exists(normalizedOutputPath) && !overwrite)
                         return CommandResult.Fail("The output file already exists; set overwrite=true to replace it.", "OUTPUT_EXISTS");
-                    Directory.CreateDirectory(Path.GetDirectoryName(outputPath));
-                    document.SaveAs(outputPath, new SaveAsOptions { OverwriteExistingFile = overwrite, Compact = compact });
+                    var parent = Path.GetDirectoryName(normalizedOutputPath);
+                    if (string.IsNullOrWhiteSpace(parent))
+                        return CommandResult.Fail("The output directory is invalid.", "INVALID_OUTPUT_PATH");
+                    Directory.CreateDirectory(parent);
+                    document.SaveAs(normalizedOutputPath, new SaveAsOptions { OverwriteExistingFile = overwrite, Compact = compact });
                 }
                 return CommandResult.Ok(new { action = "save", document = DocumentLifecycleCoordinator.DocumentSnapshot(document) });
             }
@@ -251,14 +281,17 @@ namespace RvtMcp.Plugin.Handlers
             var document = app.ActiveUIDocument?.Document;
             if (document == null) return CommandResult.Fail("There is no active document.", "NO_ACTIVE_DOCUMENT");
             if (document.IsWorkshared) return CommandResult.Fail("Workshared documents are not supported in v1.", "WORKSHARED_NOT_SUPPORTED");
+            if (document.IsFamilyDocument) return CommandResult.Fail("Family documents are not supported by this project tool.", "FAMILY_DOCUMENT_NOT_SUPPORTED");
+            if (string.IsNullOrWhiteSpace(document.PathName))
+                return CommandResult.Fail("The document has no path. Use save_document with output_path before closing it.", "OUTPUT_PATH_REQUIRED");
+            var pathValidation = DocumentLifecyclePathPolicy.Validate(document.PathName, ".rvt", false);
+            if (!pathValidation.IsValid) return CommandResult.Fail(pathValidation.Error, pathValidation.ErrorCode);
 
             var save = JObject.Parse(paramsJson).Value<bool?>("save") ?? true;
             if (document.IsModified && !save)
                 return CommandResult.Fail("The document has unsaved changes. Save it or call close_document with save=true.", "UNSAVED_CHANGES");
             if (save && document.IsModified)
             {
-                if (string.IsNullOrWhiteSpace(document.PathName))
-                    return CommandResult.Fail("The document has no path. Use save_document with output_path before closing it.", "OUTPUT_PATH_REQUIRED");
                 try { document.Save(); }
                 catch (Exception ex) { return CommandResult.Fail(ex.Message, "SAVE_BEFORE_CLOSE_FAILED"); }
             }

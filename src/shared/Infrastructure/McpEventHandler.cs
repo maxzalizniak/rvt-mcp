@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Autodesk.Revit.UI;
+using System.Windows.Threading;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -25,6 +26,7 @@ namespace RvtMcp.Plugin
         private readonly CommandDispatcher _dispatcher;
         private readonly McpSessionLog _sessionLog;
         private readonly McpToastNotifier _toastNotifier;
+        private Dispatcher _uiDispatcher;
 
         public McpEventHandler(CommandDispatcher dispatcher, McpSessionLog sessionLog, McpToastNotifier toastNotifier = null)
         {
@@ -47,6 +49,8 @@ namespace RvtMcp.Plugin
 
         public void Execute(UIApplication app)
         {
+            if (_uiDispatcher == null)
+                _uiDispatcher = Dispatcher.CurrentDispatcher;
             App.Instance?.CaptureMainWindowHandle(app.MainWindowHandle);
 
             while (_queue.TryDequeue(out var request))
@@ -58,6 +62,12 @@ namespace RvtMcp.Plugin
                 var sw = Stopwatch.StartNew();
                 try
                 {
+                    if (DocumentLifecycleCoordinator.HasPendingOperation)
+                    {
+                        CompleteOperationInProgress(request, sw);
+                        continue;
+                    }
+
                     var command = _dispatcher.GetCommand(request.CommandName);
                     if (command == null)
                     {
@@ -295,6 +305,7 @@ namespace RvtMcp.Plugin
 
         private void CompleteDeferredRequest(PendingRequest request, string commandDescription, CommandResult result, Stopwatch sw)
         {
+            if (request.Tcs.Task.IsCompleted) return;
             sw.Stop();
             var responseData = McpResponsePrivacy.RedactDataForResponse(request.CommandName, result.Data);
             string responseResultJson = null;
@@ -304,21 +315,6 @@ namespace RvtMcp.Plugin
                 ? responseResultJson.Substring(0, 10240)
                 : responseResultJson;
             var resultError = McpResponsePrivacy.RedactErrorForResponse(result.Error);
-
-            McpLogger.Log(request.CommandName, request.ParamsJson, result.Success,
-                          sw.ElapsedMilliseconds, resultError);
-            _sessionLog?.Add(new McpCallEntry
-            {
-                ToolName = request.CommandName,
-                ParamsJson = request.ParamsJson,
-                Success = result.Success,
-                DurationMs = sw.ElapsedMilliseconds,
-                ErrorMessage = resultError,
-                ResultJson = sessionResult,
-                ToolDescription = commandDescription,
-                Summary = SummaryGenerator.Generate(request.CommandName, request.ParamsJson,
-                                                     sessionResult, result.Success, resultError)
-            });
 
             var response = JsonConvert.SerializeObject(new
             {
@@ -331,17 +327,69 @@ namespace RvtMcp.Plugin
             var sizeWarning = ResponseSizeGuard.CheckResponse(
                 request.CommandName, response, (result.Data as JObject)?.Count ?? 0);
             if (sizeWarning != null) Console.Error.WriteLine(sizeWarning);
-            request.Tcs.TrySetResult(response);
+            if (!request.Tcs.TrySetResult(response)) return;
 
-            try
+            McpLogger.Log(request.CommandName, request.ParamsJson, result.Success,
+                          sw.ElapsedMilliseconds, resultError);
+
+            DispatchUi(() =>
             {
-                _toastNotifier?.OnCompleted(request.CommandName, request.ParamsJson, responseResultJson,
-                    result.Success, resultError, sw.ElapsedMilliseconds, commandDescription);
-            }
-            catch (Exception toastEx)
+                _sessionLog?.Add(new McpCallEntry
+                {
+                    ToolName = request.CommandName,
+                    ParamsJson = request.ParamsJson,
+                    Success = result.Success,
+                    DurationMs = sw.ElapsedMilliseconds,
+                    ErrorMessage = resultError,
+                    ResultJson = sessionResult,
+                    ToolDescription = commandDescription,
+                    Summary = SummaryGenerator.Generate(request.CommandName, request.ParamsJson,
+                                                         sessionResult, result.Success, resultError)
+                });
+                try
+                {
+                    _toastNotifier?.OnCompleted(request.CommandName, request.ParamsJson, responseResultJson,
+                        result.Success, resultError, sw.ElapsedMilliseconds, commandDescription);
+                }
+                catch (Exception toastEx)
+                {
+                    App.DebugLog("McpToastNotifier.OnCompleted failed (deferred): " + toastEx.Message);
+                }
+            });
+        }
+
+        private void CompleteOperationInProgress(PendingRequest request, Stopwatch sw)
+        {
+            sw.Stop();
+            var operationId = DocumentLifecycleCoordinator.PendingOperationId;
+            const string error = "A document lifecycle transition is in progress. Wait for it to finish before issuing another Revit command.";
+            McpLogger.Log(request.CommandName, request.ParamsJson, false, sw.ElapsedMilliseconds, error);
+            _sessionLog?.Add(new McpCallEntry
             {
-                App.DebugLog("McpToastNotifier.OnCompleted failed (deferred): " + toastEx.Message);
-            }
+                ToolName = request.CommandName,
+                ParamsJson = request.ParamsJson,
+                Success = false,
+                DurationMs = sw.ElapsedMilliseconds,
+                ErrorMessage = error,
+                Summary = "Blocked by document lifecycle transition"
+            });
+            request.Tcs.TrySetResult(JsonConvert.SerializeObject(new
+            {
+                id = request.Id,
+                success = false,
+                data = new { operation_id = operationId },
+                error,
+                error_code = "DOCUMENT_OPERATION_IN_PROGRESS"
+            }));
+        }
+
+        private void DispatchUi(Action action)
+        {
+            var dispatcher = _uiDispatcher;
+            if (dispatcher == null || dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+                return;
+            if (dispatcher.CheckAccess()) action();
+            else dispatcher.BeginInvoke(action, DispatcherPriority.Background);
         }
 
         public void CancelAll()

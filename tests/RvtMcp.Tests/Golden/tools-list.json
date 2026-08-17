@@ -1,6 +1,6 @@
 {
   "generated_by": "ToolsListSnapshotTests",
-  "tool_count": 227,
+  "tool_count": 233,
   "tools": [
     {
       "name": "revit_acquire_coordinates_from_link",
@@ -19,6 +19,24 @@
         "required": [
           "linkInstanceId"
         ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "revit_activate_document",
+      "description_hash": "sha256:d457eda3a805f46089660336961286a128b04cdd51dde3bfdd23d0cfc5908635",
+      "inputSchema": {
+        "properties": {
+          "path": {
+            "description": "",
+            "type": "String"
+          },
+          "title": {
+            "description": "",
+            "type": "String"
+          }
+        },
+        "required": [],
         "type": "object"
       }
     },
@@ -683,6 +701,20 @@
           "viewId": {
             "description": "",
             "type": "Nullable`1"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
+    {
+      "name": "revit_close_document",
+      "description_hash": "sha256:e39b4a66e1e444006d177e7167e90e3a4b4d81bf1216eba1c677b38ced17da04",
+      "inputSchema": {
+        "properties": {
+          "save": {
+            "description": "",
+            "type": "Boolean"
           }
         },
         "required": [],
@@ -1608,6 +1640,32 @@
           "x",
           "y"
         ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "revit_create_project",
+      "description_hash": "sha256:16ab51801a2ef9150b813538173c2c3b3738ee72a829f6c3baac5650241c0386",
+      "inputSchema": {
+        "properties": {
+          "output_path": {
+            "description": "",
+            "type": "String"
+          },
+          "overwrite": {
+            "description": "",
+            "type": "Boolean"
+          },
+          "template_path": {
+            "description": "",
+            "type": "String"
+          },
+          "unit_system": {
+            "description": "",
+            "type": "String"
+          }
+        },
+        "required": [],
         "type": "object"
       }
     },
@@ -3870,6 +3928,15 @@
       }
     },
     {
+      "name": "revit_list_documents",
+      "description_hash": "sha256:730e919c9e70896e9f7e47a7870779d7a7e50e3978d005d8cf0abfddf71dc5b2",
+      "inputSchema": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      }
+    },
+    {
       "name": "revit_list_export_settings",
       "description_hash": "sha256:1273a4598c3cdf67c118c3bf9f59cd21bcbe1be83f72b205cf8f1b56e9535001",
       "inputSchema": {
@@ -4437,6 +4504,22 @@
       }
     },
     {
+      "name": "revit_open_document",
+      "description_hash": "sha256:e5dfaf5da7c18b697f563b6ed93148d5a607a832b60b3f3423ba764037baa57a",
+      "inputSchema": {
+        "properties": {
+          "path": {
+            "description": "",
+            "type": "String"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "revit_operate_element",
       "description_hash": "sha256:dce2159ff80ff8d40e6fce4d17a5033a20cc1f7116c95bbace82d066996e578c",
       "inputSchema": {
@@ -4920,6 +5003,28 @@
         "required": [
           "name"
         ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "revit_save_document",
+      "description_hash": "sha256:9019a1b42ae70f56c734e78ea14ed9f114102c68cdd61866e29b9dc724d3462e",
+      "inputSchema": {
+        "properties": {
+          "compact": {
+            "description": "",
+            "type": "Boolean"
+          },
+          "output_path": {
+            "description": "",
+            "type": "String"
+          },
+          "overwrite": {
+            "description": "",
+            "type": "Boolean"
+          }
+        },
+        "required": [],
         "type": "object"
       }
     },

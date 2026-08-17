@@ -21,8 +21,8 @@ namespace RvtMcp.Plugin
         public static CommandResult Ok(object data) =>
             new CommandResult { Success = true, Data = data };
 
-        public static CommandResult Fail(string error, string errorCode = null) =>
-            new CommandResult { Success = false, Error = error, ErrorCode = errorCode };
+        public static CommandResult Fail(string error, string errorCode = null, object data = null) =>
+            new CommandResult { Success = false, Error = error, ErrorCode = errorCode, Data = data };
 
         public static CommandResult Defer(System.Threading.Tasks.Task<CommandResult> task) =>
             new CommandResult { DeferredTask = task };

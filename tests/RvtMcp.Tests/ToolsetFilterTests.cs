@@ -139,9 +139,9 @@ namespace RvtMcp.Tests
         public void Resolve_ReadOnlyWithDefaults_LeavesOnlyReadSafeDefaults()
         {
             var set = ToolsetFilter.Resolve(new RvtMcpConfig { ReadOnly = true });
-            // Default = query+create+view+schedule+toolbaker+meta+lint+sheets+materials+geometry. ReadOnly strips write-capable sets.
+            // documents survives because its read-only registration exposes only revit_list_documents.
             Assert.Equal(
-                new[] { "geometry", "lint", "meta", "query", "view" },
+                new[] { "documents", "geometry", "lint", "meta", "query", "view" },
                 set.OrderBy(s => s).ToArray());
         }
 

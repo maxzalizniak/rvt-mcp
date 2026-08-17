@@ -9,6 +9,7 @@ namespace RvtMcp.Plugin
     {
         private static string _logPath;
         private static string _sessionId;
+        private static readonly object WriteSync = new object();
         public static string CurrentSessionId => _sessionId;
         private const int LogVersion = 5;
         private const long MaxFileSize = 5 * 1024 * 1024; // 5MB
@@ -102,7 +103,8 @@ namespace RvtMcp.Plugin
                     result = BuildLogSafeResult(toolName, resultJson)
                 };
                 var line = JsonConvert.SerializeObject(entry, Formatting.None);
-                File.AppendAllText(_logPath, line + "\n");
+                lock (WriteSync)
+                    File.AppendAllText(_logPath, line + "\n");
             }
             catch { }
         }

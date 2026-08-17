@@ -31,7 +31,7 @@ namespace RvtMcp.Server
         {
             "create", "modify", "delete", "schedule", "families", "mep", "graphics", "export", "toolbaker",
             "sheets", "materials", "annotation", "rooms", "links", "parameters", "organization", "workflows",
-            "structural", "kei", "documents"
+            "structural", "kei"
         };
 
         public static HashSet<string> Resolve(RvtMcpConfig config)
