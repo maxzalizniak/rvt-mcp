@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 
 namespace RvtMcp.Server
@@ -12,7 +13,9 @@ namespace RvtMcp.Server
     /// </summary>
     internal sealed class DiscoveredRevit
     {
+        public string TargetId { get; set; }
         public string Year { get; set; }              // "2022".."2027"
+        public string Role { get; set; }              // "interactive" | "test"
         public string Transport { get; set; }         // "tcp" | "pipe"
         public int Port { get; set; }                  // populated when Transport == "tcp"
         public string PipeName { get; set; }           // populated when Transport == "pipe"
@@ -24,8 +27,8 @@ namespace RvtMcp.Server
     internal static class AuthToken
     {
         /// <summary>
-        /// Pinned Revit version from --target CLI / config. null = auto-detect.
-        /// Stored as a 4-digit year string ("2024"), NOT an R-code.
+        /// Pinned Revit target. May be a 4-digit year for backwards compatibility
+        /// or an instance-aware target id (for example "2025:12340").
         /// </summary>
         public static string Target { get; set; }
 
@@ -49,6 +52,11 @@ namespace RvtMcp.Server
             return "revit-" + year + ".json";
         }
 
+        public static string InstanceDiscoveryFileName(string year, int pid)
+        {
+            return "revit-" + year + "-" + pid + ".json";
+        }
+
         /// <summary>
         /// Returns every alive Revit plugin advertising itself on this machine.
         /// Used by the revit_list_available_targets MCP tool.
@@ -59,50 +67,53 @@ namespace RvtMcp.Server
             var dir = DiscoveryDir();
             if (!Directory.Exists(dir)) return results;
 
-            foreach (var year in AllVersions)
+            var byTarget = new Dictionary<string, DiscoveredRevit>(StringComparer.OrdinalIgnoreCase);
+            foreach (var path in Directory.GetFiles(dir, "revit-*.json"))
             {
-                var path = Path.Combine(dir, DiscoveryFileName(year));
-                if (!File.Exists(path)) continue;
-                if (TryParseDiscovery(path, out var d)) results.Add(d);
+                if (!TryParseDiscovery(path, out var d)) continue;
+                if (Array.IndexOf(AllVersions, d.Year) < 0) continue;
+                var key = d.TargetId ?? (d.Year + ":" + d.Pid);
+                if (!byTarget.TryGetValue(key, out var existing) ||
+                    IsInstanceFile(path, d.Year, d.Pid) && !IsInstanceFile(existing.DiscoveryFilePath, existing.Year, existing.Pid))
+                    byTarget[key] = d;
             }
+            results.AddRange(byTarget.Values
+                .OrderByDescending(d => d.Year, StringComparer.Ordinal)
+                .ThenBy(d => d.Pid));
             return results;
         }
 
-        public static bool TryReadTcp(out int port, out string token, out string version)
+        public static bool TryReadTcp(out int port, out string token, out string version, out string targetId)
         {
             port = 0;
             token = null;
             version = null;
+            targetId = null;
 
-            var preferred = Target != null ? new[] { Target } : TcpPriority;
-            foreach (var year in preferred)
+            foreach (var d in ResolveCandidates("tcp", TcpPriority))
             {
-                var d = TryReadOne(year);
-                if (d == null) continue;
-                if (!string.Equals(d.Transport, "tcp", StringComparison.OrdinalIgnoreCase)) continue;
                 port = d.Port;
                 token = d.AuthToken;
                 version = d.Year;
+                targetId = d.TargetId;
                 return true;
             }
             return false;
         }
 
-        public static bool TryReadPipe(out string pipeName, out string token, out string version)
+        public static bool TryReadPipe(out string pipeName, out string token, out string version, out string targetId)
         {
             pipeName = null;
             token = null;
             version = null;
+            targetId = null;
 
-            var preferred = Target != null ? new[] { Target } : PipePriority;
-            foreach (var year in preferred)
+            foreach (var d in ResolveCandidates("pipe", PipePriority))
             {
-                var d = TryReadOne(year);
-                if (d == null) continue;
-                if (!string.Equals(d.Transport, "pipe", StringComparison.OrdinalIgnoreCase)) continue;
                 pipeName = d.PipeName;
                 token = d.AuthToken;
                 version = d.Year;
+                targetId = d.TargetId;
                 return true;
             }
             return false;
@@ -131,11 +142,42 @@ namespace RvtMcp.Server
             catch { /* best-effort */ }
         }
 
-        private static DiscoveredRevit TryReadOne(string year)
+        public static bool IsValidTargetSelector(string value)
         {
-            var path = Path.Combine(DiscoveryDir(), DiscoveryFileName(year));
-            if (!File.Exists(path)) return null;
-            return TryParseDiscovery(path, out var d) ? d : null;
+            if (string.IsNullOrWhiteSpace(value)) return false;
+            if (Array.IndexOf(AllVersions, value) >= 0) return true;
+            return ListAvailable().Any(d => string.Equals(d.TargetId, value, StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static DiscoveredRevit FindByTargetId(string targetId)
+        {
+            return ListAvailable().FirstOrDefault(d =>
+                string.Equals(d.TargetId, targetId, StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static IEnumerable<DiscoveredRevit> ResolveCandidates(string transport, string[] autoPriority)
+        {
+            var available = ListAvailable()
+                .Where(d => string.Equals(d.Transport, transport, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (!string.IsNullOrWhiteSpace(Target))
+            {
+                var exact = available.Where(d =>
+                    string.Equals(d.TargetId, Target, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (exact.Count > 0) return exact;
+
+                var byYear = available.Where(d => string.Equals(d.Year, Target, StringComparison.Ordinal)).ToList();
+                return byYear.Count == 1 ? byYear : Array.Empty<DiscoveredRevit>();
+            }
+
+            foreach (var year in autoPriority)
+            {
+                var byYear = available.Where(d => string.Equals(d.Year, year, StringComparison.Ordinal)).ToList();
+                if (byYear.Count == 1) return byYear;
+                if (byYear.Count > 1) return Array.Empty<DiscoveredRevit>();
+            }
+            return Array.Empty<DiscoveredRevit>();
         }
 
         private static bool TryParseDiscovery(string path, out DiscoveredRevit result)
@@ -149,7 +191,9 @@ namespace RvtMcp.Server
 
                 var d = new DiscoveredRevit
                 {
+                    TargetId = obj.Value<string>("target_id"),
                     Year      = obj.Value<string>("revit_year"),
+                    Role      = obj.Value<string>("role") ?? "interactive",
                     Transport = (obj.Value<string>("transport") ?? string.Empty).ToLowerInvariant(),
                     Port      = obj.Value<int?>("port") ?? 0,
                     PipeName  = obj.Value<string>("pipe_name"),
@@ -160,6 +204,8 @@ namespace RvtMcp.Server
 
                 if (string.IsNullOrEmpty(d.Year) || string.IsNullOrEmpty(d.AuthToken))
                     return false;
+                if (string.IsNullOrWhiteSpace(d.TargetId))
+                    d.TargetId = d.Year + ":" + d.Pid;
                 if (d.Transport != "tcp" && d.Transport != "pipe")
                     return false;
                 if (d.Transport == "tcp" && d.Port <= 0)
@@ -176,6 +222,12 @@ namespace RvtMcp.Server
             {
                 return false;
             }
+        }
+
+        private static bool IsInstanceFile(string path, string year, int pid)
+        {
+            return string.Equals(Path.GetFileName(path), InstanceDiscoveryFileName(year, pid),
+                StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>

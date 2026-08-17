@@ -6,17 +6,18 @@ using Newtonsoft.Json.Linq;
 
 namespace RvtMcp.Plugin.Handlers
 {
-    public class AnalyzeModelStatisticsHandler : IRevitCommand
+    public class AnalyzeModelStatisticsHandler : IRevitCommand, IRevitCommandCapabilities
     {
         private const int DefaultCap = 100_000;
 
         public string Name => "analyze_model_statistics";
         public string Description => "Analyze model complexity with element counts by category. Iteration is capped at maxElements (default 100000) to keep the Revit UI responsive on large models.";
         public string ParametersSchema => @"{""type"":""object"",""properties"":{""maxElements"":{""type"":""integer"",""description"":""Max elements to iterate. Default 100000. Set higher only if you need full accuracy on a very large model and accept a longer UI freeze.""}}}";
+        public RevitCommandDocumentMode DocumentMode => RevitCommandDocumentMode.Either;
 
         public CommandResult Execute(UIApplication app, string paramsJson)
         {
-            var doc = app.ActiveUIDocument?.Document;
+            var doc = RevitCommandContext.ResolveDocument(app);
             if (doc == null)
                 return CommandResult.Fail("No document is open.");
 

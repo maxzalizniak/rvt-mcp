@@ -35,11 +35,11 @@ namespace RvtMcp.Tests
         }
 
         [Fact]
-        public void Mapped_network_drive_is_rejected()
+        public void Mapped_network_drive_is_accepted()
         {
             var result = Validate(@"Z:\Models\Project.rvt", driveType: DriveType.Network);
-            Assert.False(result.IsValid);
-            Assert.Equal("NON_FIXED_DRIVE_NOT_SUPPORTED", result.ErrorCode);
+            Assert.True(result.IsValid);
+            Assert.Equal(@"Z:\Models\Project.rvt", result.FullPath);
         }
 
         [Fact]
@@ -113,6 +113,35 @@ namespace RvtMcp.Tests
             Assert.False(correlation.MatchesClosed(41));
             Assert.True(correlation.MatchesClosed(42));
             Assert.False(correlation.TryBegin(99));
+        }
+
+        [Fact]
+        public void Known_analytical_upgrade_notice_is_dismissed_only_during_open()
+        {
+            var dialogId = DocumentLifecycleDialogPolicy.AnalyticalViewsUpgradeDialogId;
+
+            Assert.True(DocumentLifecycleDialogPolicy.ShouldDismiss("open", dialogId));
+            Assert.False(DocumentLifecycleDialogPolicy.ShouldDismiss("save", dialogId));
+            Assert.False(DocumentLifecycleDialogPolicy.ShouldDismiss("open", "TaskDialog_Save_File"));
+            Assert.False(DocumentLifecycleDialogPolicy.ShouldDismiss("open", null));
+        }
+
+        [Fact]
+        public void Document_warnings_dialog_uses_ok_only_during_open()
+        {
+            Assert.True(DocumentLifecycleDialogPolicy.TryGetOverrideResult(
+                "open", DocumentLifecycleDialogPolicy.DocumentWarningsDialogId, 8, out var result));
+            Assert.Equal(DocumentLifecycleDialogPolicy.WindowsOkResult, result);
+            Assert.False(DocumentLifecycleDialogPolicy.TryGetOverrideResult(
+                "save", DocumentLifecycleDialogPolicy.DocumentWarningsDialogId, 8, out _));
+        }
+
+        [Fact]
+        public void Analytical_notice_preserves_task_dialog_close_result()
+        {
+            Assert.True(DocumentLifecycleDialogPolicy.TryGetOverrideResult(
+                "open", DocumentLifecycleDialogPolicy.AnalyticalViewsUpgradeDialogId, 42, out var result));
+            Assert.Equal(42, result);
         }
     }
 }

@@ -58,6 +58,7 @@ namespace RvtMcp.Plugin
             Register(new Handlers.OpenDocumentHandler());
             Register(new Handlers.SaveDocumentHandler());
             Register(new Handlers.CloseDocumentHandler());
+            Register(new Handlers.StopSessionHandler());
             // Phase 7: Views & Sheets
             Register(new Handlers.CreateViewHandler());
             Register(new Handlers.PlaceViewOnSheetHandler());

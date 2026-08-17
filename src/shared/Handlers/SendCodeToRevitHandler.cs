@@ -9,11 +9,12 @@ using Newtonsoft.Json.Linq;
 
 namespace RvtMcp.Plugin.Handlers
 {
-    public class SendCodeToRevitHandler : IRevitCommand
+    public class SendCodeToRevitHandler : IRevitCommand, IRevitCommandCapabilities
     {
         public string Name => "send_code_to_revit";
         public string Description => "Send C# code to Revit to compile and execute dynamically";
         public string ParametersSchema => @"{""type"":""object"",""properties"":{""code"":{""type"":""string"",""description"":""C# code to compile and execute in Revit""}},""required"":[""code""]}";
+        public RevitCommandDocumentMode DocumentMode => RevitCommandDocumentMode.Either;
 
         public CommandResult Execute(UIApplication app, string paramsJson)
         {
@@ -33,13 +34,14 @@ using System.Linq;
 using System.Collections.Generic;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
+using RvtMcp.Plugin;
 
 public class McpDynamicScript
 {
     public static object Run(UIApplication app)
     {
         var uidoc = app.ActiveUIDocument;
-        var doc = uidoc?.Document;
+        var doc = RevitCommandContext.ResolveDocument(app);
         " + code + @"
     }
 }";

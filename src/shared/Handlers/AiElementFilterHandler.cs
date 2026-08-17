@@ -6,15 +6,16 @@ using Newtonsoft.Json.Linq;
 
 namespace RvtMcp.Plugin.Handlers
 {
-    public class AiElementFilterHandler : IRevitCommand
+    public class AiElementFilterHandler : IRevitCommand, IRevitCommandCapabilities
     {
         public string Name => "ai_element_filter";
         public string Description => "Filter elements by category, parameter name, value, and comparison operator. Numeric values are in millimeters (auto-converted from Revit internal units).";
         public string ParametersSchema => @"{""type"":""object"",""properties"":{""category"":{""type"":""string""},""parameterName"":{""type"":""string""},""parameterValue"":{""type"":""string""},""operator"":{""type"":""string"",""enum"":[""equals"",""contains"",""startswith"",""greaterthan"",""lessthan""]},""limit"":{""type"":""integer"",""default"":100},""select"":{""type"":""boolean"",""default"":false}},""required"":[""category""]}";
+        public RevitCommandDocumentMode DocumentMode => RevitCommandDocumentMode.Either;
 
         public CommandResult Execute(UIApplication app, string paramsJson)
         {
-            var doc = app.ActiveUIDocument?.Document;
+            var doc = RevitCommandContext.ResolveDocument(app);
             if (doc == null)
                 return CommandResult.Fail("No document is open.");
 
@@ -25,6 +26,9 @@ namespace RvtMcp.Plugin.Handlers
             var op = request.Value<string>("operator") ?? "equals";
             var limit = request.Value<int?>("limit") ?? 100;
             var selectResult = request.Value<bool?>("select") ?? false;
+
+            if (selectResult && RevitCommandContext.ResolveUiDocument(app) == null)
+                return CommandResult.Fail("Selecting elements requires an active UI document.", "UI_DOCUMENT_REQUIRED");
 
             if (string.IsNullOrEmpty(categoryName))
                 return CommandResult.Fail("category is required.");

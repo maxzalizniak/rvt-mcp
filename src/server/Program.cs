@@ -31,6 +31,19 @@ namespace RvtMcp.Server
     {
         static async Task Main(string[] args)
         {
+            var supervisorIndex = Array.IndexOf(args, "--batch-supervisor");
+            if (supervisorIndex >= 0)
+            {
+                if (supervisorIndex + 1 >= args.Length)
+                {
+                    Console.Error.WriteLine("[RvtMcp] --batch-supervisor requires a job directory.");
+                    Environment.ExitCode = 2;
+                    return;
+                }
+                Environment.ExitCode = await BatchSupervisor.RunAsync(args[supervisorIndex + 1], CancellationToken.None);
+                return;
+            }
+
             if (args.Any(a => a == "--help" || a == "-h"))
             {
                 PrintHelp();
@@ -47,12 +60,11 @@ namespace RvtMcp.Server
             if (!string.IsNullOrWhiteSpace(config.Target))
             {
                 var target = config.Target.Trim();
-                if (Array.IndexOf(AuthToken.AllVersions, target) < 0)
+                if (!AuthToken.IsValidTargetSelector(target))
                 {
                     Console.Error.WriteLine(
                         "[RvtMcp] Invalid --target value '" + config.Target + "'. " +
-                        "Expected a 4-digit Revit calendar year: 2022 | 2023 | 2024 | 2025 | 2026 | 2027. " +
-                        "Note: legacy R-codes (R22..R27) are no longer accepted in v0.5; use the year directly.");
+                        "Expected an available target_id or a 4-digit Revit calendar year: 2022 | 2023 | 2024 | 2025 | 2026 | 2027.");
                     Environment.Exit(1);
                     return;
                 }
@@ -261,7 +273,7 @@ namespace RvtMcp.Server
         private const string ServerInstructionsText =
 @"rvt-mcp — MCP gateway for Autodesk Revit 2022-2027. Use whenever user works with .rvt, Revit, BIM, walls, doors, windows, floors, ceilings, roofs, levels, grids, rooms, sheets, schedules, families, views, view templates, view filters, MEP (ducts, pipes, cable trays, conduits, HVAC, lighting, plumbing), structural (columns, beams, foundations, rebar), dimensions, tags, annotations, filled regions, keynotes, worksets, phases, linked models, parameters, materials, IFC, DWG, NWC, PDF.
 
-Multi-Revit: if >1 Revit may be open, call revit_list_available_targets THEN revit_switch_target. Versions are 4-digit calendar years (2022..2027), NOT R-codes.
+Sessions: call revit_list_available_targets, use exact target_id, or revit_ensure_session. Opening a model leaves it open. Versions are 2022..2027, not R-codes. Use autonomous file jobs only for an explicit full open/work/save/close cycle.
 
 Tools (prefix revit_<verb>_<noun>, lengths in mm):
 - query: get_current_view_info, ai_element_filter, get_element_details
@@ -285,9 +297,9 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
 - workflows: workflow_clash_review, workflow_model_audit
 - structural: create_structural_column, create_rebar_set
 - kei: get_active_project_db, query_kei_database, write_kei_database, import_project_equipment
-- meta: send_code_to_revit, batch_execute, list_available_targets, get_current_target, switch_target
+- meta: ensure_session, stop_session, get_host_resources, list_available_targets, switch_target
 - lint: find_untagged_elements, get_model_warnings_summary
-- documents: revit_list_documents, revit_create_project, revit_open_document, revit_activate_document, revit_save_document, revit_close_document
+- documents: list_documents, open_document, close_document, start_file_job, start_file_batch, get_file_job, set_file_job_workers
 - toolbaker: list_baked_tools, run_baked_tool";
 
         private static IMcpServerBuilder RegisterToolsets(IMcpServerBuilder mcp, HashSet<string> enabled, RvtMcpConfig config)
@@ -370,12 +382,69 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
         public static Memory.SessionContext Session { get; set; }
         public static UsageEventLogger UsageLogger { get; set; }
         public static string CurrentRevitVersion { get; private set; }
+        public static string CurrentTargetId { get; private set; }
 
         private static TcpClient _client;
         private static NamedPipeClientStream _pipeStream;
         private static StreamReader _reader;
         private static StreamWriter _writer;
-        private static readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _pending = new ConcurrentDictionary<string, TaskCompletionSource<string>>();
+        internal sealed class PendingGatewayRequest
+        {
+            private long _lastActivityUtcTicks;
+            private readonly object _progressSync = new object();
+            private JObject _lastProgress;
+            private bool _awaitingUserDecision;
+
+            internal PendingGatewayRequest(DateTime startedUtc)
+            {
+                Completion = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _lastActivityUtcTicks = startedUtc.Ticks;
+            }
+
+            internal TaskCompletionSource<string> Completion { get; }
+            internal DateTime LastActivityUtc => new DateTime(Interlocked.Read(ref _lastActivityUtcTicks), DateTimeKind.Utc);
+
+            internal void ObserveProgress(JObject progress, DateTime receivedUtc)
+            {
+                var reported = progress?.Value<DateTime?>("last_activity_utc")?.ToUniversalTime() ?? receivedUtc;
+                if (reported > receivedUtc) reported = receivedUtc;
+                var reportedTicks = reported.Ticks;
+                long current;
+                do
+                {
+                    current = Interlocked.Read(ref _lastActivityUtcTicks);
+                    if (reportedTicks <= current) break;
+                } while (Interlocked.CompareExchange(ref _lastActivityUtcTicks, reportedTicks, current) != current);
+
+                lock (_progressSync)
+                {
+                    _lastProgress = progress == null ? null : (JObject)progress.DeepClone();
+                    _awaitingUserDecision = progress?.Value<bool?>("awaiting_user_decision") == true;
+                }
+            }
+
+            internal bool AwaitingUserDecision
+            {
+                get { lock (_progressSync) return _awaitingUserDecision; }
+            }
+
+            internal JObject LastProgress()
+            {
+                lock (_progressSync) return _lastProgress == null ? null : (JObject)_lastProgress.DeepClone();
+            }
+
+            internal bool HasExpired(DateTime nowUtc, TimeSpan timeout, bool activityAware)
+            {
+                if (activityAware && AwaitingUserDecision) return false;
+                return nowUtc - LastActivityUtc >= timeout;
+            }
+        }
+
+        private static readonly HashSet<string> DocumentLifecycleCommands = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "activate_document", "create_project", "open_document", "save_document", "close_document"
+        };
+        private static readonly ConcurrentDictionary<string, PendingGatewayRequest> _pending = new ConcurrentDictionary<string, PendingGatewayRequest>();
         private static readonly object _connectLock = new object();
         private static readonly JsonSerializerSettings RequestJsonSettings = new JsonSerializerSettings
         {
@@ -408,7 +477,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                 // If the discovery file exists but the connect itself fails (plugin unloaded
                 // while Revit stayed alive, or some transient state), fall through to TCP
                 // rather than giving up the whole connection attempt.
-                if (AuthToken.TryReadPipe(out var pipeName, out var pipeToken, out var pipeVer))
+                if (AuthToken.TryReadPipe(out var pipeName, out var pipeToken, out var pipeVer, out var pipeTargetId))
                 {
                     try
                     {
@@ -417,6 +486,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                         pipe.Connect(5000);
                         _token = pipeToken;
                         CurrentRevitVersion = pipeVer;
+                        CurrentTargetId = pipeTargetId;
                         _pipeStream = pipe;
                         stream = pipe;
                         Console.Error.WriteLine($"[RvtMcp] Connected to Revit {pipeVer} via Named Pipe: {pipeName}");
@@ -430,10 +500,11 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                 }
 
                 // Fall back to TCP (R22-R24) if pipe did not connect.
-                if (stream == null && AuthToken.TryReadTcp(out var port, out var tcpToken, out var tcpVer))
+                if (stream == null && AuthToken.TryReadTcp(out var port, out var tcpToken, out var tcpVer, out var tcpTargetId))
                 {
                     _token = tcpToken;
                     CurrentRevitVersion = tcpVer;
+                    CurrentTargetId = tcpTargetId;
                     _client = new TcpClient();
                     _client.Connect("127.0.0.1", port);
                     stream = _client.GetStream();
@@ -451,18 +522,20 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                 _writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
                 _connected = true;
 
-                var readThread = new Thread(ReadLoop) { IsBackground = true, Name = "RvtMcp.ResponseReader" };
+                var responseReader = _reader;
+                var readThread = new Thread(() => ReadLoop(responseReader))
+                    { IsBackground = true, Name = "RvtMcp.ResponseReader" };
                 readThread.Start();
             }
         }
 
-        private static void ReadLoop()
+        private static void ReadLoop(StreamReader responseReader)
         {
             try
             {
                 while (_connected)
                 {
-                    var line = _reader?.ReadLine();
+                    var line = responseReader?.ReadLine();
                     if (line == null) break;
                     if (string.IsNullOrWhiteSpace(line)) continue;
 
@@ -470,9 +543,15 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                     {
                         var obj = JObject.Parse(line);
                         var id = obj.Value<string>("id");
-                        if (id != null && _pending.TryRemove(id, out var tcs))
+                        if (id != null && _pending.TryGetValue(id, out var pending) &&
+                            string.Equals(obj.Value<string>("type"), "progress", StringComparison.Ordinal))
                         {
-                            tcs.TrySetResult(line);
+                            pending.ObserveProgress(obj["progress"] as JObject, DateTime.UtcNow);
+                            continue;
+                        }
+                        if (id != null && _pending.TryRemove(id, out pending))
+                        {
+                            pending.Completion.TrySetResult(line);
                         }
                     }
                     catch { }
@@ -481,7 +560,17 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
             catch { }
             finally
             {
-                _connected = false;
+                lock (_connectLock)
+                {
+                    if (ReferenceEquals(_reader, responseReader))
+                    {
+                        _connected = false;
+                        foreach (var request in _pending)
+                            request.Value.Completion.TrySetException(new IOException(
+                                "Connection to the Revit plugin was closed before the request completed."));
+                        _pending.Clear();
+                    }
+                }
             }
         }
 
@@ -504,9 +593,10 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                 _writer = null;
                 _token = null;
                 CurrentRevitVersion = null;
+                CurrentTargetId = null;
                 foreach (var kv in _pending)
                 {
-                    kv.Value.TrySetException(new OperationCanceledException(
+                    kv.Value.Completion.TrySetException(new OperationCanceledException(
                         "switch_target initiated — in-flight request cancelled."));
                 }
                 _pending.Clear();
@@ -523,29 +613,51 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
             EnsureConnected();
 
             var id = $"req-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}-{Guid.NewGuid().ToString("N").Substring(0, 6)}";
-            var request = JsonConvert.SerializeObject(new { id, command, @params = parameters ?? new { }, token = _token }, RequestJsonSettings);
+            var request = JsonConvert.SerializeObject(new
+            {
+                id,
+                command,
+                @params = parameters ?? new { },
+                token = _token,
+                timeout_seconds = timeoutSeconds,
+                supports_progress_frames = true
+            }, RequestJsonSettings);
 
-            var tcs = new TaskCompletionSource<string>();
-            _pending[id] = tcs;
+            var startedUtc = DateTime.UtcNow;
+            var pending = new PendingGatewayRequest(startedUtc);
+            _pending[id] = pending;
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
             _writer.WriteLine(request);
 
-            var timeoutTask = Task.Delay(TimeSpan.FromSeconds(timeoutSeconds));
-            var completedTask = await Task.WhenAny(tcs.Task, timeoutTask);
-
-            if (completedTask == timeoutTask)
+            var activityAware = DocumentLifecycleCommands.Contains(command);
+            while (!pending.Completion.Task.IsCompleted)
             {
+                var tick = Task.Delay(TimeSpan.FromSeconds(1));
+                await Task.WhenAny(pending.Completion.Task, tick);
+                if (pending.Completion.Task.IsCompleted) break;
+
+                if (!pending.HasExpired(
+                        DateTime.UtcNow,
+                        TimeSpan.FromSeconds(timeoutSeconds),
+                        activityAware))
+                    continue;
+
                 _pending.TryRemove(id, out _);
                 sw.Stop();
                 var paramsStr = parameters != null ? JsonConvert.SerializeObject(parameters, RequestJsonSettings) : null;
-                Session?.RecordCall(command, paramsStr, false, sw.ElapsedMilliseconds, $"Timeout ({timeoutSeconds}s)");
+                var timeoutKind = activityAware ? "Inactivity timeout" : "Timeout";
+                Session?.RecordCall(command, paramsStr, false, sw.ElapsedMilliseconds, $"{timeoutKind} ({timeoutSeconds}s)");
                 UsageLogger?.RecordToolCall(command, paramsStr, false);
-                throw new TimeoutException($"Request timed out ({timeoutSeconds}s). Revit may be in a modal dialog.");
+                var lastProgress = pending.LastProgress();
+                var detail = lastProgress == null ? string.Empty : $" Last progress: {lastProgress.ToString(Formatting.None)}";
+                throw new TimeoutException(activityAware
+                    ? $"Revit reported no document-operation activity for {timeoutSeconds}s.{detail}"
+                    : $"Request timed out ({timeoutSeconds}s). Revit may be in a modal dialog.");
             }
 
             sw.Stop();
-            var responseLine = await tcs.Task;
+            var responseLine = await pending.Completion.Task;
             var response = JObject.Parse(responseLine);
             var paramsJson = parameters != null ? JsonConvert.SerializeObject(parameters, RequestJsonSettings) : null;
 
@@ -598,17 +710,85 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
         }
+
+        [McpServerTool(Name = "revit_get_file_job", ReadOnly = true, Idempotent = true), System.ComponentModel.Description("Return durable status, workers, progress, results, failures, and log directory for one autonomous Revit file job or batch.")]
+        public static string GetFileJob(string job_id)
+        {
+            try { return JsonConvert.SerializeObject(FileJobManager.Get(job_id), Formatting.Indented); }
+            catch (Exception ex) { return $"Error: {ex.Message}"; }
+        }
     }
 
     [McpServerToolType, Toolset("documents")]
     public class DocumentWriteTools
     {
+        [McpServerTool(Name = "revit_start_file_job", Destructive = true), System.ComponentModel.Description("Start one isolated full-cycle Revit file job and return immediately with job_id. steps is an array of existing MCP tool calls. The worker opens, executes, optionally saves, closes, and exits.")]
+        public static string StartFileJob(
+            string path,
+            string target_version,
+            JsonElement[] steps = null,
+            string open_mode = "auto",
+            string save_mode = "none",
+            bool audit_on_open = false,
+            string output_directory = "")
+        {
+            try
+            {
+                var config = ServerState.Config ?? new RvtMcpConfig();
+                return JsonConvert.SerializeObject(FileJobManager.Start(
+                    new[] { path }, target_version, System.Text.Json.JsonSerializer.Serialize(steps ?? Array.Empty<JsonElement>()), 1, open_mode, save_mode,
+                    audit_on_open, output_directory, config.BatchMaxWorkersOrDefault), Formatting.Indented);
+            }
+            catch (Exception ex) { return $"Error: {ex.Message}"; }
+        }
+
+        [McpServerTool(Name = "revit_start_file_batch", Destructive = true), System.ComponentModel.Description("Start an autonomous batch over .rvt files or folders with a fixed explicit worker pool. Returns immediately with job_id; each isolated Revit worker claims files from one durable queue.")]
+        public static string StartFileBatch(
+            string[] inputs,
+            string target_version,
+            JsonElement[] steps = null,
+            int worker_count = 1,
+            string open_mode = "auto",
+            string save_mode = "none",
+            bool audit_on_open = false,
+            string output_directory = "")
+        {
+            try
+            {
+                var config = ServerState.Config ?? new RvtMcpConfig();
+                return JsonConvert.SerializeObject(FileJobManager.Start(
+                    inputs, target_version, System.Text.Json.JsonSerializer.Serialize(steps ?? Array.Empty<JsonElement>()), worker_count, open_mode, save_mode,
+                    audit_on_open, output_directory, config.BatchMaxWorkersOrDefault), Formatting.Indented);
+            }
+            catch (Exception ex) { return $"Error: {ex.Message}"; }
+        }
+
+        [McpServerTool(Name = "revit_set_file_job_workers", Destructive = true), System.ComponentModel.Description("Change the explicit worker count for a running file batch. Added workers start independently; removed workers finish their current file and then exit.")]
+        public static string SetFileJobWorkers(string job_id, int worker_count)
+        {
+            try
+            {
+                var config = ServerState.Config ?? new RvtMcpConfig();
+                return JsonConvert.SerializeObject(
+                    FileJobManager.SetWorkers(job_id, worker_count, config.BatchMaxWorkersOrDefault),
+                    Formatting.Indented);
+            }
+            catch (Exception ex) { return $"Error: {ex.Message}"; }
+        }
+
+        [McpServerTool(Name = "revit_cancel_file_job", Destructive = true), System.ComponentModel.Description("Cancel an autonomous file job. force=false stops between files; force=true terminates only this job's isolated Revit workers.")]
+        public static string CancelFileJob(string job_id, bool force = false)
+        {
+            try { return JsonConvert.SerializeObject(FileJobManager.Cancel(job_id, force), Formatting.Indented); }
+            catch (Exception ex) { return $"Error: {ex.Message}"; }
+        }
+
         [McpServerTool(Name = "revit_activate_document", Destructive = false), System.ComponentModel.Description("Activate a local non-workshared .rvt project that is already open in the connected Revit process. Provide exactly one identifier: its absolute path or exact title. Use revit_list_documents first when titles may be ambiguous.")]
         public static async Task<string> ActivateDocument(string path = "", string title = "")
         {
             try
             {
-                var result = await ToolGateway.SendToRevit("activate_document", new { path, title }, 180, preserveErrorEnvelope: true);
+                var result = await ToolGateway.SendToRevit("activate_document", new { path, title }, 75, preserveErrorEnvelope: true);
                 return JsonConvert.SerializeObject(result, Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
@@ -619,18 +799,18 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
         {
             try
             {
-                var result = await ToolGateway.SendToRevit("create_project", new { template_path, unit_system, output_path, overwrite }, 180, preserveErrorEnvelope: true);
+                var result = await ToolGateway.SendToRevit("create_project", new { template_path, unit_system, output_path, overwrite }, 75, preserveErrorEnvelope: true);
                 return JsonConvert.SerializeObject(result, Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
         }
 
-        [McpServerTool(Name = "revit_open_document", Destructive = false), System.ComponentModel.Description("Open and activate an existing local non-workshared .rvt document. Cloud, workshared, and network paths are rejected in v1.")]
+        [McpServerTool(Name = "revit_open_document", Destructive = false), System.ComponentModel.Description("Open and activate an existing local or mapped-drive non-workshared .rvt document. Cloud, central/workshared, and UNC paths are rejected in v1. The document remains open until explicitly closed.")]
         public static async Task<string> OpenDocument(string path)
         {
             try
             {
-                var result = await ToolGateway.SendToRevit("open_document", new { path }, 180, preserveErrorEnvelope: true);
+                var result = await ToolGateway.SendToRevit("open_document", new { path }, 75, preserveErrorEnvelope: true);
                 return JsonConvert.SerializeObject(result, Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
@@ -641,18 +821,18 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
         {
             try
             {
-                var result = await ToolGateway.SendToRevit("save_document", new { output_path, overwrite, compact }, preserveErrorEnvelope: true);
+                var result = await ToolGateway.SendToRevit("save_document", new { output_path, overwrite, compact }, 75, preserveErrorEnvelope: true);
                 return JsonConvert.SerializeObject(result, Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
         }
 
-        [McpServerTool(Name = "revit_close_document", Destructive = true), System.ComponentModel.Description("Close the active local non-workshared Revit project. A modified document is never closed without saving; use save=true or save it first.")]
-        public static async Task<string> CloseDocument(bool save = true)
+        [McpServerTool(Name = "revit_close_document", Destructive = true), System.ComponentModel.Description("Close the active local non-workshared Revit project. Modified documents require save=true or explicit discard_changes=true for an approved test copy.")]
+        public static async Task<string> CloseDocument(bool save = true, bool discard_changes = false)
         {
             try
             {
-                var result = await ToolGateway.SendToRevit("close_document", new { save }, 180, preserveErrorEnvelope: true);
+                var result = await ToolGateway.SendToRevit("close_document", new { save, discard_changes }, 75, preserveErrorEnvelope: true);
                 return JsonConvert.SerializeObject(result, Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
@@ -2227,6 +2407,63 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
     [McpServerToolType, Toolset("meta")]
     public class MetaTools
     {
+        [McpServerTool(Name = "revit_get_host_resources", ReadOnly = true, Idempotent = true), System.ComponentModel.Description(
+            "Read current Windows host capacity for manually choosing Revit batch worker_count. Returns logical processors, total/available RAM, disks, and running Revit process memory. It does not recommend or change parallelism.")]
+        public static string GetHostResources()
+        {
+            try
+            {
+                var snapshot = SessionManager.GetHostResources();
+                return JsonConvert.SerializeObject(new
+                {
+                    logical_processors = snapshot.LogicalProcessors,
+                    total_ram_gb = snapshot.TotalRamGb,
+                    available_ram_gb = snapshot.AvailableRamGb,
+                    disks = snapshot.Disks,
+                    revit_processes = snapshot.RevitProcesses
+                }, Formatting.Indented);
+            }
+            catch (Exception ex) { return $"Error: {ex.Message}"; }
+        }
+
+        [McpServerTool(Name = "revit_ensure_session", Destructive = false), System.ComponentModel.Description(
+            "Ensure an interactive or test Revit session exists without Computer Use. Reuses one matching target when reuse_existing=true; otherwise starts Revit.exe and waits for the signed rvt-mcp add-in discovery handshake. Returns exact target_id.")]
+        public static async Task<string> EnsureSession(string version, string role = "interactive", bool reuse_existing = true)
+        {
+            try
+            {
+                var target = await SessionManager.EnsureSessionAsync(
+                    version?.Trim(), role, reuse_existing, TimeSpan.FromMinutes(3));
+                return JsonConvert.SerializeObject(new
+                {
+                    ready = true,
+                    target_id = target.TargetId,
+                    year = target.Year,
+                    role = target.Role,
+                    pid = target.Pid,
+                    transport = target.Transport
+                }, Formatting.Indented);
+            }
+            catch (Exception ex) { return $"Error: {ex.Message}"; }
+        }
+
+        [McpServerTool(Name = "revit_stop_session", Destructive = true), System.ComponentModel.Description(
+            "Stop one exact interactive/test Revit target. Refuses modified documents unless save_modified=true. Batch workers are not addressable through this tool.")]
+        public static async Task<string> StopSession(string target_id, bool save_modified = false)
+        {
+            try
+            {
+                var target = AuthToken.FindByTargetId(target_id);
+                if (target == null)
+                    return JsonConvert.SerializeObject(new { success = false, error = "Unknown or stopped target_id." });
+                ToolGateway.Reconnect(target.TargetId);
+                var result = await ToolGateway.SendToRevit(
+                    "stop_session", new { save_modified }, 30, preserveErrorEnvelope: true);
+                return JsonConvert.SerializeObject(result, Formatting.Indented);
+            }
+            catch (Exception ex) { return $"Error: {ex.Message}"; }
+        }
+
         [McpServerTool(Name = "revit_show_message", ReadOnly = true, Idempotent = true), System.ComponentModel.Description("Show a Revit TaskDialog. For connection tests or user notifications. Both 'message' and 'title' are optional — omit for default greeting.")]
         public static async Task<string> ShowMessage(string message = null, string title = null)
         {
@@ -2245,9 +2482,9 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
 
         [McpServerTool(Name = "revit_list_available_targets", ReadOnly = true, Idempotent = true), System.ComponentModel.Description(
             "List every Revit instance currently running with the rvt-mcp plugin loaded. " +
-            "Reads the discovery directory %LOCALAPPDATA%\\RvtMcp\\ and parses each revit-YYYY.json file. " +
-            "Use this BEFORE revit_switch_target so you know which years (4-digit, e.g. 2024) are actually available — do not guess. " +
-            "Returns: {discovery_dir, count, targets: [{year, transport ('tcp'|'pipe'), port, pipe_name, pid, discovery_file, is_currently_connected}]}. " +
+            "Reads instance-aware discovery files under %LOCALAPPDATA%\\RvtMcp\\. " +
+            "Use this BEFORE revit_switch_target and pass target_id when more than one Revit of the same year exists. " +
+            "Returns target_id, year, role, transport, pid and connection state. " +
             "If count == 0, no Revit is running or no plugin is loaded — instruct the user to start Revit and enable the rvt-mcp plugin.")]
         public static string ListAvailableTargets()
         {
@@ -2255,16 +2492,18 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
             {
                 var dir = AuthToken.DiscoveryDir();
                 var found = AuthToken.ListAvailable();
-                var currentYear = ToolGateway.CurrentRevitVersion;
+                var currentTargetId = ToolGateway.CurrentTargetId;
                 var targets = found.Select(d => new
                 {
+                    target_id = d.TargetId,
                     year = d.Year,
+                    role = d.Role,
                     transport = d.Transport,
                     port = d.Transport == "tcp" ? (int?)d.Port : null,
                     pipe_name = d.Transport == "pipe" ? d.PipeName : null,
                     pid = d.Pid,
                     discovery_file = d.DiscoveryFilePath,
-                    is_currently_connected = string.Equals(d.Year, currentYear, StringComparison.Ordinal)
+                    is_currently_connected = string.Equals(d.TargetId, currentTargetId, StringComparison.OrdinalIgnoreCase)
                 }).ToArray();
                 return JsonConvert.SerializeObject(new
                 {
@@ -2272,8 +2511,8 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                     count = targets.Length,
                     targets,
                     note = targets.Length == 0
-                        ? "No revit-YYYY.json files found. Start Revit and ensure the rvt-mcp plugin is loaded (Add-Ins ribbon)."
-                        : "Pass any 'year' value above to revit_switch_target to route subsequent commands to that Revit."
+                        ? "No Revit discovery files found. Call revit_ensure_session or start Revit."
+                        : "Pass target_id to revit_switch_target. A year is accepted only when it identifies one instance."
                 }, Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
@@ -2281,7 +2520,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
 
         [McpServerTool(Name = "revit_get_current_target", ReadOnly = true, Idempotent = true), System.ComponentModel.Description(
             "Report which Revit instance this MCP server will route the NEXT command to. " +
-            "Returns: {pinned_target (4-digit year or 'auto'), currently_connected_year (or null), discovery_dir}. " +
+            "Returns pinned target selector, currently connected target_id/year, and discovery directory. " +
             "Use to verify routing before sending Revit-modifying commands when multiple Revits are open.")]
         public static string GetCurrentTarget()
         {
@@ -2290,6 +2529,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                 return JsonConvert.SerializeObject(new
                 {
                     pinned_target = AuthToken.Target ?? "auto",
+                    currently_connected_target_id = ToolGateway.CurrentTargetId,
                     currently_connected_year = ToolGateway.CurrentRevitVersion,
                     discovery_dir = AuthToken.DiscoveryDir(),
                     note = AuthToken.Target == null
@@ -2301,8 +2541,8 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
         }
 
         [McpServerTool(Name = "revit_switch_target"), System.ComponentModel.Description(
-            "Switch active Revit connection to a specific version when multiple Revits are running. " +
-            "version: a 4-digit calendar year — '2022'|'2023'|'2024'|'2025'|'2026'|'2027' — or 'auto' to clear the pin and re-enable auto-detect. " +
+            "Switch the active Revit connection to an exact target_id returned by revit_list_available_targets. " +
+            "For backwards compatibility, version may be a 4-digit year when exactly one matching instance exists, or 'auto'. " +
             "DO NOT pass R-codes like 'R22' or 'R24' — they are rejected with an educational error. " +
             "DO NOT guess. ALWAYS call revit_list_available_targets first to see which versions are actually running and what year string each one uses. " +
             "Immediately closes the current Server↔Plugin connection (cancels in-flight requests) and updates the target. " +
@@ -2310,15 +2550,16 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
             "Returns: {ok, previousTarget, newTarget, verified (if verify=true)}. " +
             "verify=true (default): immediately attempts get_current_view_info against the new target to confirm connectivity; " +
             "set verify=false to skip when the new target's document isn't in a view yet (e.g., Revit just launched).")]
-        public static async Task<string> SwitchTarget(string version, bool verify = true)
+        public static async Task<string> SwitchTarget(string version = "auto", string target_id = "", bool verify = true)
         {
             try
             {
                 var previousTarget = AuthToken.Target;
                 string newTarget = null;
-                if (!string.IsNullOrWhiteSpace(version) && !version.Equals("auto", StringComparison.OrdinalIgnoreCase))
+                var selector = !string.IsNullOrWhiteSpace(target_id) ? target_id : version;
+                if (!string.IsNullOrWhiteSpace(selector) && !selector.Equals("auto", StringComparison.OrdinalIgnoreCase))
                 {
-                    var trimmed = version.Trim();
+                    var trimmed = selector.Trim();
 
                     // Hard validation: reject legacy R-codes with an educational message that
                     // forces the agent to read revit_list_available_targets instead of guessing.
@@ -2336,13 +2577,26 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                         });
                     }
 
-                    if (Array.IndexOf(AuthToken.AllVersions, trimmed) < 0)
+                    if (Array.IndexOf(AuthToken.AllVersions, trimmed) >= 0)
+                    {
+                        var matches = AuthToken.ListAvailable().Where(d => d.Year == trimmed).ToArray();
+                        if (matches.Length > 1)
+                        {
+                            return JsonConvert.SerializeObject(new
+                            {
+                                ok = false,
+                                error = "Multiple Revit instances match year '" + trimmed + "'. Pass exact target_id.",
+                                matching_target_ids = matches.Select(d => d.TargetId).ToArray(),
+                                recommended_next_tool = "revit_list_available_targets"
+                            });
+                        }
+                    }
+                    else if (!AuthToken.IsValidTargetSelector(trimmed))
                     {
                         return JsonConvert.SerializeObject(new
                         {
                             ok = false,
-                            error = "Invalid version '" + version + "'. Allowed: " + string.Join("|", AuthToken.AllVersions) + " or 'auto'. " +
-                                    "Call revit_list_available_targets first to see which years are actually running on this machine.",
+                            error = "Invalid target selector '" + selector + "'. Pass target_id from revit_list_available_targets, a unique year, or 'auto'.",
                             allowed_versions = AuthToken.AllVersions,
                             recommended_next_tool = "revit_list_available_targets"
                         });
@@ -2372,6 +2626,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                         ok = true,
                         previousTarget = previousTarget ?? "auto",
                         newTarget = newTarget ?? "auto",
+                        targetId = ToolGateway.CurrentTargetId,
                         verified = true,
                         activeView = probe.Value<string>("viewName")
                     });

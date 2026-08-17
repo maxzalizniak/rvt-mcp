@@ -1,0 +1,269 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using RvtMcp.Plugin;
+using RvtMcp.Plugin.Batch;
+
+namespace RvtMcp.Server
+{
+    internal static class FileJobManager
+    {
+        internal static string JobsRoot =>
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RvtMcp", "jobs");
+
+        internal static object Start(
+            IEnumerable<string> inputs,
+            string targetVersion,
+            string stepsJson,
+            int workerCount,
+            string openMode,
+            string saveMode,
+            bool auditOnOpen,
+            string outputDirectory,
+            int maxWorkers)
+        {
+            ValidateModes(targetVersion, openMode, saveMode);
+            if (workerCount < 1 || workerCount > maxWorkers)
+                throw new ArgumentOutOfRangeException(nameof(workerCount), $"worker_count must be between 1 and {maxWorkers}.");
+
+            var paths = ExpandInputs(inputs).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (paths.Count == 0)
+                throw new InvalidOperationException("No eligible .rvt files were found.");
+
+            var jobId = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            var jobDirectory = GetJobDirectory(jobId);
+            foreach (var name in new[] { "pending", "running", "completed", "failed", "skipped", "workers", "logs" })
+                Directory.CreateDirectory(Path.Combine(jobDirectory, name));
+
+            var definition = new FileJobDefinition
+            {
+                JobId = jobId,
+                TargetVersion = targetVersion,
+                OpenMode = openMode,
+                SaveMode = saveMode,
+                AuditOnOpen = auditOnOpen,
+                OutputDirectory = string.IsNullOrWhiteSpace(outputDirectory) ? null : Path.GetFullPath(outputDirectory),
+                CreatedUtc = DateTime.UtcNow,
+                InitialWorkerCount = workerCount,
+                Steps = ParseSteps(stepsJson)
+            };
+            WriteJsonAtomic(Path.Combine(jobDirectory, "job.json"), definition);
+            WriteJsonAtomic(Path.Combine(jobDirectory, "control.json"), new FileJobControl
+            {
+                DesiredWorkers = workerCount,
+                UpdatedUtc = DateTime.UtcNow
+            });
+
+            var skipped = 0;
+            var queued = 0;
+            foreach (var path in paths)
+            {
+                var itemId = queued.ToString("D6") + "-" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                var item = new FileJobItem
+                {
+                    ItemId = itemId,
+                    Path = path,
+                    OutputPath = ResolveOutputPath(path, definition),
+                    QueuedUtc = DateTime.UtcNow
+                };
+
+                if (IsBackupPath(path))
+                {
+                    skipped++;
+                    WriteJsonAtomic(Path.Combine(jobDirectory, "skipped", itemId + ".json"), new FileJobItemResult
+                    {
+                        ItemId = itemId,
+                        Path = path,
+                        State = "skipped",
+                        Reason = "BACKUP_FILE",
+                        FinishedUtc = DateTime.UtcNow
+                    });
+                    continue;
+                }
+
+                WriteJsonAtomic(Path.Combine(jobDirectory, "pending", itemId + ".json"), item);
+                queued++;
+            }
+
+            if (queued == 0)
+                return new { job_id = jobId, state = "completed", queued, skipped, job_directory = jobDirectory };
+
+            var supervisor = StartSupervisor(jobDirectory);
+            File.WriteAllText(Path.Combine(jobDirectory, "supervisor.pid"), supervisor.Id.ToString());
+            return new { job_id = jobId, state = "queued", queued, skipped, worker_count = workerCount, supervisor_pid = supervisor.Id, job_directory = jobDirectory };
+        }
+
+        internal static object Get(string jobId)
+        {
+            var directory = RequireJobDirectory(jobId);
+            var definition = ReadJson<FileJobDefinition>(Path.Combine(directory, "job.json"));
+            var control = ReadJson<FileJobControl>(Path.Combine(directory, "control.json"));
+            var workers = Directory.GetFiles(Path.Combine(directory, "workers"), "*.json")
+                .Select(path => TryReadJObject(path)).Where(value => value != null).ToArray();
+            var counts = new Dictionary<string, int>();
+            foreach (var state in new[] { "pending", "running", "completed", "failed", "skipped" })
+                counts[state] = Directory.GetFiles(Path.Combine(directory, state), "*.json").Length;
+            var total = counts.Values.Sum();
+            var finished = counts["completed"] + counts["failed"] + counts["skipped"];
+            var stateName = control.CancelRequested && counts["running"] == 0 ? "cancelled"
+                : finished == total && counts["pending"] == 0 && counts["running"] == 0 ? "completed"
+                : counts["running"] > 0 ? "running" : "queued";
+            var results = new[] { "completed", "failed", "skipped" }
+                .SelectMany(state => Directory.GetFiles(Path.Combine(directory, state), "*.json"))
+                .OrderBy(path => path)
+                .Select(TryReadJObject).Where(value => value != null).ToArray();
+            return new
+            {
+                job_id = definition.JobId,
+                state = stateName,
+                target_version = definition.TargetVersion,
+                desired_workers = control.DesiredWorkers,
+                cancel_requested = control.CancelRequested,
+                counts,
+                progress_percent = total == 0 ? 100 : (int)Math.Round(finished * 100d / total),
+                workers,
+                results,
+                job_directory = directory
+            };
+        }
+
+        internal static object SetWorkers(string jobId, int workerCount, int maxWorkers)
+        {
+            if (workerCount < 1 || workerCount > maxWorkers)
+                throw new ArgumentOutOfRangeException(nameof(workerCount), $"worker_count must be between 1 and {maxWorkers}.");
+            var directory = RequireJobDirectory(jobId);
+            var controlPath = Path.Combine(directory, "control.json");
+            var control = ReadJson<FileJobControl>(controlPath);
+            if (control.CancelRequested)
+                throw new InvalidOperationException("The job is already cancelling.");
+            control.DesiredWorkers = workerCount;
+            control.UpdatedUtc = DateTime.UtcNow;
+            WriteJsonAtomic(controlPath, control);
+            return new { job_id = jobId, desired_workers = workerCount };
+        }
+
+        internal static object Cancel(string jobId, bool force)
+        {
+            var directory = RequireJobDirectory(jobId);
+            var controlPath = Path.Combine(directory, "control.json");
+            var control = ReadJson<FileJobControl>(controlPath);
+            control.CancelRequested = true;
+            control.ForceCancel = force;
+            control.UpdatedUtc = DateTime.UtcNow;
+            WriteJsonAtomic(controlPath, control);
+            return new { job_id = jobId, cancel_requested = true, force };
+        }
+
+        internal static T ReadJson<T>(string path) =>
+            JsonConvert.DeserializeObject<T>(File.ReadAllText(path));
+
+        internal static void WriteJsonAtomic(string path, object value)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(temporary, JsonConvert.SerializeObject(value, Formatting.Indented));
+            if (File.Exists(path))
+                File.Replace(temporary, path, null);
+            else
+                File.Move(temporary, path);
+        }
+
+        internal static List<FileJobStep> ParseSteps(string stepsJson)
+        {
+            if (string.IsNullOrWhiteSpace(stepsJson))
+                return new List<FileJobStep>();
+            var array = JArray.Parse(stepsJson);
+            return array.Select(token => new FileJobStep
+            {
+                Tool = token.Value<string>("tool"),
+                Params = token["params"] as JObject ?? new JObject()
+            }).ToList();
+        }
+
+        internal static IEnumerable<string> ExpandInputs(IEnumerable<string> inputs)
+        {
+            foreach (var raw in inputs ?? Array.Empty<string>())
+            {
+                if (string.IsNullOrWhiteSpace(raw))
+                    continue;
+                var path = Path.GetFullPath(raw);
+                if (File.Exists(path) && string.Equals(Path.GetExtension(path), ".rvt", StringComparison.OrdinalIgnoreCase))
+                    yield return path;
+                else if (Directory.Exists(path))
+                    foreach (var file in Directory.EnumerateFiles(path, "*.rvt", SearchOption.AllDirectories))
+                        yield return Path.GetFullPath(file);
+                else
+                    throw new FileNotFoundException("Input file or directory was not found.", path);
+            }
+        }
+
+        internal static bool IsBackupPath(string path)
+        {
+            var name = Path.GetFileName(path);
+            if (name.EndsWith(".bak", StringComparison.OrdinalIgnoreCase))
+                return true;
+            var stem = Path.GetFileNameWithoutExtension(name);
+            return System.Text.RegularExpressions.Regex.IsMatch(stem, @"\.\d{4}$");
+        }
+
+        private static string ResolveOutputPath(string source, FileJobDefinition definition)
+        {
+            if (!string.Equals(definition.SaveMode, "copy", StringComparison.OrdinalIgnoreCase))
+                return null;
+            if (string.IsNullOrWhiteSpace(definition.OutputDirectory))
+                throw new InvalidOperationException("output_directory is required when save_mode=copy.");
+            Directory.CreateDirectory(definition.OutputDirectory);
+            return Path.Combine(definition.OutputDirectory, Path.GetFileName(source));
+        }
+
+        private static void ValidateModes(string targetVersion, string openMode, string saveMode)
+        {
+            if (!int.TryParse(targetVersion, out var year) || year < 2022 || year > 2027)
+                throw new ArgumentException("target_version must be 2022 through 2027.");
+            if (!new[] { "auto", "background", "ui" }.Contains(openMode, StringComparer.OrdinalIgnoreCase))
+                throw new ArgumentException("open_mode must be auto, background, or ui.");
+            if (!new[] { "none", "in_place", "copy" }.Contains(saveMode, StringComparer.OrdinalIgnoreCase))
+                throw new ArgumentException("save_mode must be none, in_place, or copy.");
+        }
+
+        private static Process StartSupervisor(string jobDirectory)
+        {
+            var executable = Environment.ProcessPath;
+            ProcessStartInfo info;
+            if (string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase))
+            {
+                var assembly = Path.Combine(AppContext.BaseDirectory, "RvtMcp.Server.dll");
+                info = new ProcessStartInfo(executable, $"\"{assembly}\" --batch-supervisor \"{jobDirectory}\"");
+            }
+            else
+            {
+                info = new ProcessStartInfo(executable, $"--batch-supervisor \"{jobDirectory}\"");
+            }
+            info.UseShellExecute = false;
+            info.CreateNoWindow = true;
+            return Process.Start(info) ?? throw new InvalidOperationException("Could not start the batch supervisor.");
+        }
+
+        private static string GetJobDirectory(string jobId) => Path.Combine(JobsRoot, jobId);
+
+        private static string RequireJobDirectory(string jobId)
+        {
+            if (string.IsNullOrWhiteSpace(jobId) || jobId.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                throw new ArgumentException("Invalid job_id.");
+            var path = GetJobDirectory(jobId);
+            if (!Directory.Exists(path))
+                throw new DirectoryNotFoundException("File job was not found: " + jobId);
+            return path;
+        }
+
+        private static JObject TryReadJObject(string path)
+        {
+            try { return JObject.Parse(File.ReadAllText(path)); }
+            catch { return null; }
+        }
+    }
+}

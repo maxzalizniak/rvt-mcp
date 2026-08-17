@@ -159,7 +159,7 @@ namespace RvtMcp.Tests
         }
 
         [Fact]
-        public void Documents_toolset_exposes_all_six_public_tools()
+        public void Documents_toolset_exposes_lifecycle_and_job_tools()
         {
             var captured = CaptureToolsList(new RvtMcpConfig
             {
@@ -168,10 +168,12 @@ namespace RvtMcp.Tests
             var expected = new[]
             {
                 "revit_list_documents", "revit_activate_document", "revit_create_project",
-                "revit_open_document", "revit_save_document", "revit_close_document"
+                "revit_open_document", "revit_save_document", "revit_close_document",
+                "revit_start_file_job", "revit_start_file_batch", "revit_get_file_job",
+                "revit_set_file_job_workers", "revit_cancel_file_job"
             };
             foreach (var name in expected) Assert.Contains($"\"name\": \"{name}\"", captured);
-            Assert.Contains("\"tool_count\": 6", captured);
+            Assert.Contains("\"tool_count\": 11", captured);
         }
 
         [Fact]
@@ -182,8 +184,9 @@ namespace RvtMcp.Tests
                 ReadOnly = true,
                 Toolsets = new System.Collections.Generic.List<string> { "documents" }
             });
-            Assert.Contains("\"tool_count\": 1", captured);
+            Assert.Contains("\"tool_count\": 2", captured);
             Assert.Contains("\"name\": \"revit_list_documents\"", captured);
+            Assert.Contains("\"name\": \"revit_get_file_job\"", captured);
             Assert.DoesNotContain("\"name\": \"revit_open_document\"", captured);
             Assert.DoesNotContain("\"name\": \"revit_save_document\"", captured);
             Assert.DoesNotContain("\"name\": \"revit_close_document\"", captured);

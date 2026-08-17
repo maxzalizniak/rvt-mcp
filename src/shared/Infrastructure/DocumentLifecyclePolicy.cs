@@ -69,8 +69,8 @@ namespace RvtMcp.Plugin
                 if (string.IsNullOrWhiteSpace(root))
                     return DocumentPathValidationResult.Invalid("The path does not have a valid local drive root.", "INVALID_DRIVE_ROOT");
                 var driveType = (driveTypeResolver ?? ResolveDriveType)(root);
-                if (driveType != DriveType.Fixed)
-                    return DocumentPathValidationResult.Invalid("Only local fixed-drive paths are supported in v1.", "NON_FIXED_DRIVE_NOT_SUPPORTED");
+                if (driveType != DriveType.Fixed && driveType != DriveType.Network)
+                    return DocumentPathValidationResult.Invalid("Only fixed or mapped network-drive paths are supported in v1.", "DRIVE_TYPE_NOT_SUPPORTED");
             }
             catch (Exception ex) when (ex is ArgumentException || ex is IOException ||
                                            ex is UnauthorizedAccessException || ex is System.Security.SecurityException)

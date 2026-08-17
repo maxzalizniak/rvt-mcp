@@ -4,6 +4,7 @@ using Autodesk.Revit.UI.Events;
 using Autodesk.Revit.DB.Events;
 using RvtMcp.Plugin.Views;
 using RvtMcp.Plugin.Views.Toast;
+using RvtMcp.Plugin.Batch;
 
 namespace RvtMcp.Plugin
 {
@@ -29,10 +30,12 @@ namespace RvtMcp.Plugin
         private IdlingUpdater _idlingUpdater;
         private BakeInboxWindow _bakeInboxWindow;
         private UIControlledApplication _ribbonApplication;
+        private BatchWorkerHost _batchWorkerHost;
 
         public Result OnStartup(UIControlledApplication application)
         {
             AuthToken.RevitVersion = "2027";
+            AuthToken.SessionRole = Environment.GetEnvironmentVariable("RVT_MCP_SESSION_ROLE") ?? "interactive";
             Instance = this;
 
             DebugLog("OnStartup: BEGIN");
@@ -49,6 +52,15 @@ namespace RvtMcp.Plugin
             BakedToolRegistry = new ToolBaker.BakedToolRegistry();
             _dispatcher.LoadBakedTools(BakedToolRegistry);
             DebugLog("OnStartup: BakedToolRegistry loaded");
+            var batchJobDirectory = Environment.GetEnvironmentVariable("RVT_MCP_BATCH_JOB_DIR");
+            if (!string.IsNullOrWhiteSpace(batchJobDirectory))
+            {
+                var workerId = Environment.GetEnvironmentVariable("RVT_MCP_BATCH_WORKER_ID");
+                _batchWorkerHost = new BatchWorkerHost(application, _dispatcher, batchJobDirectory, workerId);
+                _batchWorkerHost.Start();
+                DebugLog("OnStartup: isolated batch worker mode");
+                return Result.Succeeded;
+            }
             var toastHost = new McpToastHost();
             ToastNotifier = new McpToastNotifier(toastHost, () => ToastEnabled);
             _handler = new McpEventHandler(_dispatcher, SessionLog, ToastNotifier);
@@ -66,6 +78,8 @@ namespace RvtMcp.Plugin
             application.Idling += OnIdling;
             application.ControlledApplication.DocumentClosing += DocumentLifecycleCoordinator.OnDocumentClosing;
             application.ControlledApplication.DocumentClosed += DocumentLifecycleCoordinator.OnDocumentClosed;
+            application.ControlledApplication.ProgressChanged += DocumentLifecycleCoordinator.OnProgressChanged;
+            application.DialogBoxShowing += DocumentLifecycleCoordinator.OnDialogBoxShowing;
             DebugLog("OnStartup: END");
 
             return Result.Succeeded;
@@ -73,9 +87,18 @@ namespace RvtMcp.Plugin
 
         public Result OnShutdown(UIControlledApplication application)
         {
+            if (_batchWorkerHost != null)
+            {
+                _batchWorkerHost.Stop();
+                _batchWorkerHost = null;
+                Instance = null;
+                return Result.Succeeded;
+            }
             application.Idling -= OnIdling;
             application.ControlledApplication.DocumentClosing -= DocumentLifecycleCoordinator.OnDocumentClosing;
             application.ControlledApplication.DocumentClosed -= DocumentLifecycleCoordinator.OnDocumentClosed;
+            application.ControlledApplication.ProgressChanged -= DocumentLifecycleCoordinator.OnProgressChanged;
+            application.DialogBoxShowing -= DocumentLifecycleCoordinator.OnDialogBoxShowing;
             _bakeInboxWindow?.Close();
 
             StopTransport();

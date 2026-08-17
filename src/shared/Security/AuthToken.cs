@@ -16,14 +16,15 @@ namespace RvtMcp.Plugin
         /// (revit-YYYY.json) that the MCP server scans on connect.
         /// </summary>
         public static string RevitVersion { get; set; }
+        public static string SessionRole { get; set; } = "interactive";
+        public static string TargetId { get; private set; }
 
         public static void GenerateAndPersist(int port)
         {
             _token = GenerateToken();
             var year = RevitVersion ?? "2022";
             var pid = System.Diagnostics.Process.GetCurrentProcess().Id;
-            var json = BuildDiscoveryJson(year, transport: "tcp", port: port, pipeName: null, authToken: _token, pid: pid);
-            WriteDiscoveryFile(DiscoveryFileName(year), json);
+            PersistDiscovery(year, pid, "tcp", port, null);
         }
 
         public static void GenerateAndPersistPipe(string pipeName)
@@ -31,8 +32,7 @@ namespace RvtMcp.Plugin
             _token = GenerateToken();
             var year = RevitVersion ?? "2027";
             var pid = System.Diagnostics.Process.GetCurrentProcess().Id;
-            var json = BuildDiscoveryJson(year, transport: "pipe", port: null, pipeName: pipeName, authToken: _token, pid: pid);
-            WriteDiscoveryFile(DiscoveryFileName(year), json);
+            PersistDiscovery(year, pid, "pipe", null, pipeName);
         }
 
         /// <summary>
@@ -45,8 +45,9 @@ namespace RvtMcp.Plugin
             try
             {
                 var dir = DiscoveryDir();
-                var filePath = Path.Combine(dir, DiscoveryFileName(RevitVersion));
-                if (File.Exists(filePath)) File.Delete(filePath);
+                var pid = System.Diagnostics.Process.GetCurrentProcess().Id;
+                DeleteIfOwned(Path.Combine(dir, InstanceDiscoveryFileName(RevitVersion, pid)), pid);
+                DeleteIfOwned(Path.Combine(dir, DiscoveryFileName(RevitVersion)), pid);
             }
             catch { /* best-effort on shutdown path */ }
         }
@@ -75,6 +76,11 @@ namespace RvtMcp.Plugin
             return "revit-" + year + ".json";
         }
 
+        public static string InstanceDiscoveryFileName(string year, int pid)
+        {
+            return "revit-" + year + "-" + pid + ".json";
+        }
+
         private static string GenerateToken()
         {
             var bytes = new byte[32];
@@ -89,12 +95,24 @@ namespace RvtMcp.Plugin
             return Convert.ToBase64String(bytes);
         }
 
-        private static string BuildDiscoveryJson(string year, string transport, int? port, string pipeName, string authToken, int pid)
+        private static void PersistDiscovery(string year, int pid, string transport, int? port, string pipeName)
+        {
+            TargetId = year + ":" + pid;
+            var role = NormalizeRole(SessionRole);
+            var json = BuildDiscoveryJson(year, transport, port, pipeName, _token, pid, TargetId, role);
+            WriteDiscoveryFile(InstanceDiscoveryFileName(year, pid), json);
+            // Keep the legacy alias for old clients. Instance-aware clients de-duplicate it by target_id.
+            WriteDiscoveryFile(DiscoveryFileName(year), json);
+        }
+
+        private static string BuildDiscoveryJson(string year, string transport, int? port, string pipeName, string authToken, int pid, string targetId, string role)
         {
             var sb = new System.Text.StringBuilder();
             sb.Append("{\n");
-            sb.Append("  \"schema_version\": 2,\n");
+            sb.Append("  \"schema_version\": 3,\n");
+            sb.Append("  \"target_id\": \"").Append(JsonEscape(targetId)).Append("\",\n");
             sb.Append("  \"revit_year\": ").Append(year).Append(",\n");
+            sb.Append("  \"role\": \"").Append(JsonEscape(role)).Append("\",\n");
             sb.Append("  \"transport\": \"").Append(transport).Append("\",\n");
             if (port.HasValue)
                 sb.Append("  \"port\": ").Append(port.Value).Append(",\n");
@@ -108,6 +126,23 @@ namespace RvtMcp.Plugin
             sb.Append("  \"pid\": ").Append(pid).Append("\n");
             sb.Append("}\n");
             return sb.ToString();
+        }
+
+        private static string NormalizeRole(string role)
+        {
+            return string.Equals(role, "test", StringComparison.OrdinalIgnoreCase) ? "test" : "interactive";
+        }
+
+        private static void DeleteIfOwned(string path, int pid)
+        {
+            if (!File.Exists(path)) return;
+            try
+            {
+                var text = File.ReadAllText(path);
+                if (text.IndexOf("\"pid\": " + pid, StringComparison.Ordinal) >= 0)
+                    File.Delete(path);
+            }
+            catch { }
         }
 
         private static string JsonEscape(string s)

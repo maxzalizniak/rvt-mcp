@@ -261,7 +261,12 @@ namespace RvtMcp.Plugin.Handlers
                     Directory.CreateDirectory(parent);
                     document.SaveAs(normalizedOutputPath, new SaveAsOptions { OverwriteExistingFile = overwrite, Compact = compact });
                 }
-                return CommandResult.Ok(new { action = "save", document = DocumentLifecycleCoordinator.DocumentSnapshot(document) });
+                return CommandResult.Ok(new
+                {
+                    action = "save",
+                    document = DocumentLifecycleCoordinator.DocumentSnapshot(document),
+                    progress = DocumentLifecycleCoordinator.CurrentTransportProgressSnapshot()
+                });
             }
             catch (Exception ex)
             {
@@ -274,7 +279,7 @@ namespace RvtMcp.Plugin.Handlers
     {
         public string Name => "close_document";
         public string Description => "Safely close the active local non-workshared Revit project.";
-        public string ParametersSchema => @"{""type"":""object"",""properties"":{""save"":{""type"":""boolean""}},""additionalProperties"":false}";
+        public string ParametersSchema => @"{""type"":""object"",""properties"":{""save"":{""type"":""boolean""},""discard_changes"":{""type"":""boolean""}},""additionalProperties"":false}";
 
         public CommandResult Execute(UIApplication app, string paramsJson)
         {
@@ -288,15 +293,18 @@ namespace RvtMcp.Plugin.Handlers
             if (!pathValidation.IsValid) return CommandResult.Fail(pathValidation.Error, pathValidation.ErrorCode);
 
             var save = JObject.Parse(paramsJson).Value<bool?>("save") ?? true;
-            if (document.IsModified && !save)
-                return CommandResult.Fail("The document has unsaved changes. Save it or call close_document with save=true.", "UNSAVED_CHANGES");
+            var discardChanges = JObject.Parse(paramsJson).Value<bool?>("discard_changes") == true;
+            if (save && discardChanges)
+                return CommandResult.Fail("save and discard_changes cannot both be true.", "INVALID_CLOSE_POLICY");
+            if (document.IsModified && !save && !discardChanges)
+                return CommandResult.Fail("The document has unsaved changes. Pass save=true or explicitly pass discard_changes=true for an approved test copy.", "UNSAVED_CHANGES");
             if (save && document.IsModified)
             {
                 try { document.Save(); }
                 catch (Exception ex) { return CommandResult.Fail(ex.Message, "SAVE_BEFORE_CLOSE_FAILED"); }
             }
 
-            return CommandResult.Defer(DocumentLifecycleCoordinator.QueueClose(app, document));
+            return CommandResult.Defer(DocumentLifecycleCoordinator.QueueClose(app, document, discardChanges));
         }
     }
 }

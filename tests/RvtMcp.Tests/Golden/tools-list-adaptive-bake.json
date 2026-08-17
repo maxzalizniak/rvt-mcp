@@ -1,6 +1,6 @@
 {
   "generated_by": "ToolsListSnapshotTests",
-  "tool_count": 236,
+  "tool_count": 244,
   "tools": [
     {
       "name": "revit_accept_bake_suggestion",
@@ -635,6 +635,26 @@
       }
     },
     {
+      "name": "revit_cancel_file_job",
+      "description_hash": "sha256:2dae46ada969dc8393063b4ff642a4b06b4f6d05db58faf09831b57d69c9299f",
+      "inputSchema": {
+        "properties": {
+          "force": {
+            "description": "",
+            "type": "Boolean"
+          },
+          "job_id": {
+            "description": "",
+            "type": "String"
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "revit_capture_view_image",
       "description_hash": "sha256:73d7afb52be35c8648fe58c865fc7e658ca4b0c42ac87274c227cc8b5b29ded3",
       "inputSchema": {
@@ -738,9 +758,13 @@
     },
     {
       "name": "revit_close_document",
-      "description_hash": "sha256:e39b4a66e1e444006d177e7167e90e3a4b4d81bf1216eba1c677b38ced17da04",
+      "description_hash": "sha256:13ad1b0148b4052477f5f8fbc4cfc084237eb5a2e4322a7457aaebdf7ee2e96c",
       "inputSchema": {
         "properties": {
+          "discard_changes": {
+            "description": "",
+            "type": "Boolean"
+          },
           "save": {
             "description": "",
             "type": "Boolean"
@@ -2671,6 +2695,30 @@
       }
     },
     {
+      "name": "revit_ensure_session",
+      "description_hash": "sha256:93743013d72e042b917867c7714e89483808a334dc05c8639094e402836ad58e",
+      "inputSchema": {
+        "properties": {
+          "reuse_existing": {
+            "description": "",
+            "type": "Boolean"
+          },
+          "role": {
+            "description": "",
+            "type": "String"
+          },
+          "version": {
+            "description": "",
+            "type": "String"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "revit_export_dgn",
       "description_hash": "sha256:3850c2f3a040964effbaf96f129b7054a0770b8ce13f036fbe896fa657a08930",
       "inputSchema": {
@@ -3213,7 +3261,7 @@
     },
     {
       "name": "revit_get_current_target",
-      "description_hash": "sha256:ec5bec0fb636c436d2c994d1dc76bf8cfec89b67d57be291c315fb83e7b0e75a",
+      "description_hash": "sha256:859ffd97a029fdb8593d31922fec4101d362736a0c8a9d82d8dc957e8d6d3013",
       "inputSchema": {
         "properties": {},
         "required": [],
@@ -3388,6 +3436,22 @@
       }
     },
     {
+      "name": "revit_get_file_job",
+      "description_hash": "sha256:b26ba16119826cb7e02a2a4e11951aa33d6a65dead184b5b13426eca50fd7a4c",
+      "inputSchema": {
+        "properties": {
+          "job_id": {
+            "description": "",
+            "type": "String"
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "revit_get_group_members",
       "description_hash": "sha256:0b4ace383366996a4ef2025dbd099373f702f0cf01f8261c3781291cdcd96995",
       "inputSchema": {
@@ -3400,6 +3464,15 @@
         "required": [
           "groupId"
         ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "revit_get_host_resources",
+      "description_hash": "sha256:9c59ff0cfb197b6376b490a350bdd486d68ca441cb922ded4424f240ae7161df",
+      "inputSchema": {
+        "properties": {},
+        "required": [],
         "type": "object"
       }
     },
@@ -3961,7 +4034,7 @@
     },
     {
       "name": "revit_list_available_targets",
-      "description_hash": "sha256:5eb528c60c20d77f734777f978a88db67e9954fc15512989b218f203bb2b6e95",
+      "description_hash": "sha256:e237387339247225a0ca43880da1cfbee500b9fd38495bbd07c635caae66de54",
       "inputSchema": {
         "properties": {},
         "required": [],
@@ -4564,7 +4637,7 @@
     },
     {
       "name": "revit_open_document",
-      "description_hash": "sha256:e5dfaf5da7c18b697f563b6ed93148d5a607a832b60b3f3423ba764037baa57a",
+      "description_hash": "sha256:1014b6e2b87d96a9c030a9d4b1ba2886a37c18cdeff9bf0de0c056b533a0d574",
       "inputSchema": {
         "properties": {
           "path": {
@@ -5245,6 +5318,27 @@
       }
     },
     {
+      "name": "revit_set_file_job_workers",
+      "description_hash": "sha256:5f14caa8c37e970ff7f922e9174eb6aad5fa1b676eaac83b64d3d05c7fa67ad4",
+      "inputSchema": {
+        "properties": {
+          "job_id": {
+            "description": "",
+            "type": "String"
+          },
+          "worker_count": {
+            "description": "",
+            "type": "Int32"
+          }
+        },
+        "required": [
+          "job_id",
+          "worker_count"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "revit_set_filter_overrides",
       "description_hash": "sha256:7fb567439f59a4c24ca51cd040c0684aee049a99c6f6b096cc14cd3304af8a3a",
       "inputSchema": {
@@ -5857,6 +5951,112 @@
       }
     },
     {
+      "name": "revit_start_file_batch",
+      "description_hash": "sha256:479e2fc5cda9df8e1f6b59f14b9975cbd13f56da84a99bc9e6ea0f6b995e30c1",
+      "inputSchema": {
+        "properties": {
+          "audit_on_open": {
+            "description": "",
+            "type": "Boolean"
+          },
+          "inputs": {
+            "description": "",
+            "type": "String[]"
+          },
+          "open_mode": {
+            "description": "",
+            "type": "String"
+          },
+          "output_directory": {
+            "description": "",
+            "type": "String"
+          },
+          "save_mode": {
+            "description": "",
+            "type": "String"
+          },
+          "steps": {
+            "description": "",
+            "type": "JsonElement[]"
+          },
+          "target_version": {
+            "description": "",
+            "type": "String"
+          },
+          "worker_count": {
+            "description": "",
+            "type": "Int32"
+          }
+        },
+        "required": [
+          "inputs",
+          "target_version"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "revit_start_file_job",
+      "description_hash": "sha256:287f8d4ef7ebec2d3e94e7bcfa63f822b566ec69766b06c417c677eba8b69c02",
+      "inputSchema": {
+        "properties": {
+          "audit_on_open": {
+            "description": "",
+            "type": "Boolean"
+          },
+          "open_mode": {
+            "description": "",
+            "type": "String"
+          },
+          "output_directory": {
+            "description": "",
+            "type": "String"
+          },
+          "path": {
+            "description": "",
+            "type": "String"
+          },
+          "save_mode": {
+            "description": "",
+            "type": "String"
+          },
+          "steps": {
+            "description": "",
+            "type": "JsonElement[]"
+          },
+          "target_version": {
+            "description": "",
+            "type": "String"
+          }
+        },
+        "required": [
+          "path",
+          "target_version"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "revit_stop_session",
+      "description_hash": "sha256:c905a4f2eb73e528deb6ce88847d27fd612e65f3a55d41f6abf95e5270c71c42",
+      "inputSchema": {
+        "properties": {
+          "save_modified": {
+            "description": "",
+            "type": "Boolean"
+          },
+          "target_id": {
+            "description": "",
+            "type": "String"
+          }
+        },
+        "required": [
+          "target_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "revit_suggest_view_name_corrections",
       "description_hash": "sha256:aed836a12bfed59f8ea9edfbe74a4e7f440f39710e14df86bfc570df47a81dce",
       "inputSchema": {
@@ -5872,9 +6072,13 @@
     },
     {
       "name": "revit_switch_target",
-      "description_hash": "sha256:dc0fec6fe25dbf57de5a3822ef29933fb75a03434fb9dfff2f8676c4b0fa6330",
+      "description_hash": "sha256:13a0645660825f453eb1ab3cbe9259d61c9c1898f63a4f729dee7877446a80b7",
       "inputSchema": {
         "properties": {
+          "target_id": {
+            "description": "",
+            "type": "String"
+          },
           "verify": {
             "description": "",
             "type": "Boolean"
@@ -5884,9 +6088,7 @@
             "type": "String"
           }
         },
-        "required": [
-          "version"
-        ],
+        "required": [],
         "type": "object"
       }
     },

@@ -37,6 +37,7 @@ namespace RvtMcp.Plugin
         public const bool DefaultCacheSendCodeBodies       = false;
         public const bool DefaultEnableToast               = false;
         public const bool DefaultPersistSendCodeBodies     = false;
+        public const int DefaultBatchMaxWorkers            = 4;
 
         [JsonProperty("target")]
         public string Target { get; set; }
@@ -68,6 +69,9 @@ namespace RvtMcp.Plugin
         [JsonProperty("persistSendCodeBodiesUntil")]
         public string PersistSendCodeBodiesUntil { get; set; }
 
+        [JsonProperty("batchMaxWorkers")]
+        public int? BatchMaxWorkers { get; set; }
+
         /// <summary>
         /// Set when TTL auto-expires. Sticky env=1 must not re-enable until CLI
         /// (or an explicit new enable that clears this flag) stamps a fresh Until.
@@ -81,6 +85,8 @@ namespace RvtMcp.Plugin
         public bool EnableAdaptiveBakeOrDefault    => EnableAdaptiveBake ?? DefaultEnableAdaptiveBake;
         public bool CacheSendCodeBodiesOrDefault  => CacheSendCodeBodies ?? DefaultCacheSendCodeBodies;
         public bool EnableToastOrDefault          => EnableToast       ?? DefaultEnableToast;
+        public int BatchMaxWorkersOrDefault       =>
+            Math.Max(1, Math.Min(16, BatchMaxWorkers ?? DefaultBatchMaxWorkers));
 
         public bool IsPersistSendCodeBodiesActive(DateTimeOffset? now = null)
         {

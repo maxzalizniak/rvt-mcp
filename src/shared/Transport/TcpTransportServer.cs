@@ -180,6 +180,9 @@ namespace RvtMcp.Plugin
                     string id = request.Value<string>("id");
                     string command = request.Value<string>("command");
                     string paramsJson = request["params"]?.ToString() ?? "{}";
+                    int timeoutSeconds = TransportRequestTimeoutPolicy.Resolve(
+                        command, request.Value<int?>("timeout_seconds"));
+                    bool supportsProgressFrames = request.Value<bool?>("supports_progress_frames") == true;
 
                     // Create TCS and invoke callback
                     var tcs = new TaskCompletionSource<string>();
@@ -205,11 +208,16 @@ namespace RvtMcp.Plugin
                     requestTimestamps.Enqueue(now);
 
                     LastCommandTime = DateTime.Now;
+                    if (TransportRequestTimeoutPolicy.IsDocumentLifecycleCommand(command))
+                        DocumentLifecycleTransportActivity.Begin(id, command);
                     _onRequest(line, tcs);
 
-                    // Wait for result with 60s timeout
+                    // Lifecycle requests use a sliding inactivity deadline and forward
+                    // Revit progress frames; ordinary requests retain a fixed deadline.
                     string response;
-                    if (tcs.Task.Wait(TimeSpan.FromSeconds(60)))
+                    if (TransportRequestWaiter.Wait(
+                            tcs.Task, id, command, timeoutSeconds,
+                            supportsProgressFrames ? (Action<string>)(frame => writer.WriteLine(frame)) : null))
                     {
                         response = tcs.Task.Result;
                     }
@@ -219,12 +227,15 @@ namespace RvtMcp.Plugin
                         {
                             id,
                             success = false,
-                            error = "Request timed out (60s). Revit may be in a modal dialog or busy."
+                            error = TransportRequestTimeoutPolicy.IsDocumentLifecycleCommand(command)
+                                ? $"Request stalled: Revit reported no document-operation activity for {timeoutSeconds}s."
+                                : $"Request timed out ({timeoutSeconds}s). Revit may be in a modal dialog or busy."
                         });
                     }
 
                     try
                     {
+                        DocumentLifecycleTransportActivity.End(id);
                         writer.WriteLine(response);
                     }
                     catch
