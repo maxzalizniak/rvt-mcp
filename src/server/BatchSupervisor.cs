@@ -303,19 +303,45 @@ namespace RvtMcp.Server
                         : File.Exists(watchdogMarker)
                             ? File.ReadAllText(watchdogMarker)
                             : "Worker process exited unexpectedly with code " + exitCode + ".";
+                    WorksharedCommitManifest manifest = null;
+                    try
+                    {
+                        var manifestPath = !string.IsNullOrWhiteSpace(item.ManifestPath) && File.Exists(item.ManifestPath)
+                            ? item.ManifestPath
+                            : Path.Combine(jobDirectory, "manifests", item.ItemId + ".json");
+                        if (File.Exists(manifestPath))
+                            manifest = JsonConvert.DeserializeObject<WorksharedCommitManifest>(File.ReadAllText(manifestPath));
+                    }
+                    catch { }
+                    var postCommit = manifest != null && new[] { "direct_save_started", "saved_as_central", "ownership_relinquished", "committed", "post_commit_verified", "recovery_required" }
+                        .Contains(manifest.Phase, StringComparer.OrdinalIgnoreCase);
+                    var classification = postCommit ? WorksharedCentralJobPolicy.Classify(manifest) : null;
+                    var recoveredCommit = string.Equals(classification, "committed", StringComparison.OrdinalIgnoreCase);
+                    var resultState = recoveredCommit ? "completed" : postCommit ? "recovery_required" : "failed";
                     var result = new FileJobItemResult
                     {
                         ItemId = item.ItemId,
                         Path = item.Path,
                         OutputPath = item.OutputPath,
-                        State = "failed",
-                        Reason = File.Exists(watchdogMarker) ? "INACTIVITY_WATCHDOG_EXPIRED" : null,
+                        State = resultState,
+                        Reason = recoveredCommit ? "RECOVERED_POST_COMMIT_CRASH"
+                            : postCommit ? "COMMIT_RECOVERY_REQUIRED"
+                            : File.Exists(watchdogMarker) ? "INACTIVITY_WATCHDOG_EXPIRED"
+                            : null,
                         Error = workerError,
                         WorkerId = workerId,
                         WorkerPid = pid,
-                        FinishedUtc = DateTime.UtcNow
+                        FinishedUtc = DateTime.UtcNow,
+                        CommitId = item.CommitId,
+                        ManifestPath = item.ManifestPath,
+                        SourceHash = manifest?.SourceHash,
+                        ResultHash = manifest?.ResultHash,
+                        BackupCreated = item.BackupPath,
+                        LifecyclePhase = recoveredCommit ? "committed_recovered" : manifest?.Phase
                     };
-                    FileJobManager.WriteJsonAtomic(Path.Combine(jobDirectory, "failed", item.ItemId + ".json"), result);
+                    var destination = recoveredCommit ? "completed" : postCommit ? "recovery" : "failed";
+                    Directory.CreateDirectory(Path.Combine(jobDirectory, destination));
+                    FileJobManager.WriteJsonAtomic(Path.Combine(jobDirectory, destination, item.ItemId + ".json"), result);
                     File.Delete(runningPath);
                 }
                 catch { }

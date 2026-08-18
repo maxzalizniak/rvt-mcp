@@ -5924,9 +5924,13 @@
     },
     {
       "name": "revit_start_file_batch",
-      "description_hash": "sha256:93e91b78712f1aa13f7a498fe2b3b40c0d18c610c8fc9b245fd7eb55f5e8be42",
+      "description_hash": "sha256:17120d0696acc959a4ed13ac1ddb2013e92d4a6c7fa21c2aaee4b3b881fa33be",
       "inputSchema": {
         "properties": {
+          "allow_version_upgrade": {
+            "description": "",
+            "type": "Boolean"
+          },
           "audit_on_open": {
             "description": "",
             "type": "Boolean"
@@ -5966,6 +5970,18 @@
           "worker_start_delay_ms": {
             "description": "",
             "type": "Int32"
+          },
+          "workset_open_mode": {
+            "description": "",
+            "type": "String"
+          },
+          "workshared_mode": {
+            "description": "",
+            "type": "String"
+          },
+          "workshared_save_mode": {
+            "description": "",
+            "type": "String"
           }
         },
         "required": [
@@ -5977,9 +5993,13 @@
     },
     {
       "name": "revit_start_file_job",
-      "description_hash": "sha256:22dc1df55894e1e7a630833ed89955d70093ccee0c82dd5a70fb4d3419b4bc99",
+      "description_hash": "sha256:2f64f245d7918879159819a3d60e87405f6d2f871ff9be75854d21f4fde46b0f",
       "inputSchema": {
         "properties": {
+          "allow_version_upgrade": {
+            "description": "",
+            "type": "Boolean"
+          },
           "audit_on_open": {
             "description": "",
             "type": "Boolean"
@@ -6009,6 +6029,18 @@
             "type": "JsonElement[]"
           },
           "target_version": {
+            "description": "",
+            "type": "String"
+          },
+          "workset_open_mode": {
+            "description": "",
+            "type": "String"
+          },
+          "workshared_mode": {
+            "description": "",
+            "type": "String"
+          },
+          "workshared_save_mode": {
             "description": "",
             "type": "String"
           }

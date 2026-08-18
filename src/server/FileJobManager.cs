@@ -29,9 +29,13 @@ namespace RvtMcp.Server
             string outputDirectory,
             int workerStartDelayMs,
             int inactivityTimeoutSeconds,
-            int maxWorkers)
+            int maxWorkers,
+            string worksharedMode,
+            string worksharedSaveMode,
+            string worksetOpenMode,
+            bool allowVersionUpgrade)
         {
-            ValidateModes(targetVersion, openMode, saveMode);
+            ValidateModes(targetVersion, openMode, saveMode, worksharedMode, worksharedSaveMode, worksetOpenMode);
             if (workerCount < 1 || workerCount > maxWorkers)
                 throw new ArgumentOutOfRangeException(nameof(workerCount), $"worker_count must be between 1 and {maxWorkers}.");
             ValidateWorkerStartDelay(workerStartDelayMs);
@@ -47,12 +51,13 @@ namespace RvtMcp.Server
             foreach (var name in new[]
             {
                 "pending", "running", "completed", "failed", "skipped", "workers", "logs",
-                "watchdogs", "watchdog-requests"
+                "watchdogs", "watchdog-requests", "recovery", "manifests"
             })
                 Directory.CreateDirectory(Path.Combine(jobDirectory, name));
 
             var definition = new FileJobDefinition
             {
+                SchemaVersion = WorksharedCentralJobPolicy.CurrentSchemaVersion,
                 JobId = jobId,
                 TargetVersion = targetVersion,
                 OpenMode = openMode,
@@ -63,6 +68,10 @@ namespace RvtMcp.Server
                 InitialWorkerCount = workerCount,
                 WorkerStartDelayMs = workerStartDelayMs,
                 InactivityTimeoutSeconds = inactivityTimeoutSeconds,
+                WorksharedMode = worksharedMode,
+                WorksharedSaveMode = worksharedSaveMode,
+                WorksetOpenMode = worksetOpenMode,
+                AllowVersionUpgrade = allowVersionUpgrade,
                 Steps = steps
             };
             WriteJsonAtomic(Path.Combine(jobDirectory, "job.json"), definition);
@@ -84,6 +93,7 @@ namespace RvtMcp.Server
                     OutputPath = ResolveOutputPath(path, definition),
                     QueuedUtc = DateTime.UtcNow
                 };
+                WorksharedCentralJobPolicy.PopulateArtifactPaths(item);
 
                 if (IsBackupPath(path))
                 {
@@ -132,7 +142,7 @@ namespace RvtMcp.Server
         {
             var definition = ReadJson<FileJobDefinition>(Path.Combine(directory, "job.json"));
             var control = ReadJson<FileJobControl>(Path.Combine(directory, "control.json"));
-            var workers = Directory.GetFiles(Path.Combine(directory, "workers"), "*.json")
+            var workers = GetJsonFilePaths(Path.Combine(directory, "workers"))
                 .Select(path => TryReadJObject(path)).Where(value => value != null).ToArray();
             var supervisor = TryReadJObject(Path.Combine(directory, "supervisor.json"));
             var watchdogs = ReadJsonObjects(Path.Combine(directory, "watchdogs"))
@@ -140,15 +150,16 @@ namespace RvtMcp.Server
                 .ThenByDescending(value => value.Value<DateTime?>("warning_utc") ?? DateTime.MinValue)
                 .ToArray();
             var counts = new Dictionary<string, int>();
-            foreach (var state in new[] { "pending", "running", "completed", "failed", "skipped" })
-                counts[state] = Directory.GetFiles(Path.Combine(directory, state), "*.json").Length;
+            foreach (var state in new[] { "pending", "running", "completed", "failed", "skipped", "recovery" })
+                counts[state] = GetJsonFilePaths(Path.Combine(directory, state)).Length;
             var total = counts.Values.Sum();
-            var finished = counts["completed"] + counts["failed"] + counts["skipped"];
+            var finished = counts["completed"] + counts["failed"] + counts["skipped"] + counts["recovery"];
             var stateName = control.CancelRequested && counts["running"] == 0 ? "cancelled"
+                : counts["recovery"] > 0 && counts["pending"] == 0 && counts["running"] == 0 ? "attention_required"
                 : finished == total && counts["pending"] == 0 && counts["running"] == 0 ? "completed"
                 : counts["running"] > 0 ? "running" : "queued";
-            var results = new[] { "completed", "failed", "skipped" }
-                .SelectMany(state => Directory.GetFiles(Path.Combine(directory, state), "*.json"))
+            var results = new[] { "completed", "failed", "skipped", "recovery" }
+                .SelectMany(state => GetJsonFilePaths(Path.Combine(directory, state)))
                 .OrderBy(path => path)
                 .Select(TryReadJObject).Where(value => value != null).ToArray();
             return new
@@ -166,6 +177,8 @@ namespace RvtMcp.Server
                     max_extension_seconds = FileJobWatchdogPolicy.MaxExtensionSeconds
                 },
                 watchdog_warnings = watchdogs,
+                workshared_mode = definition.WorksharedMode,
+                workshared_save_mode = definition.WorksharedSaveMode,
                 cancel_requested = control.CancelRequested,
                 counts,
                 progress_percent = total == 0 ? 100 : (int)Math.Round(finished * 100d / total),
@@ -377,7 +390,11 @@ namespace RvtMcp.Server
             if (name.EndsWith(".bak", StringComparison.OrdinalIgnoreCase))
                 return true;
             var stem = Path.GetFileNameWithoutExtension(name);
-            return System.Text.RegularExpressions.Regex.IsMatch(stem, @"\.\d{4}$");
+            return System.Text.RegularExpressions.Regex.IsMatch(stem, @"\.\d{4}$") ||
+                System.Text.RegularExpressions.Regex.IsMatch(
+                    stem,
+                    @"\.rvt-mcp-(stage|backup|rollback)\.[0-9a-f]{32}$",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         }
 
         internal static void ValidateWorkerStartDelay(int workerStartDelayMs)
@@ -398,7 +415,13 @@ namespace RvtMcp.Server
             return Path.Combine(definition.OutputDirectory, Path.GetFileName(source));
         }
 
-        private static void ValidateModes(string targetVersion, string openMode, string saveMode)
+        private static void ValidateModes(
+            string targetVersion,
+            string openMode,
+            string saveMode,
+            string worksharedMode,
+            string worksharedSaveMode,
+            string worksetOpenMode)
         {
             if (!int.TryParse(targetVersion, out var year) || year < 2022 || year > 2027)
                 throw new ArgumentException("target_version must be 2022 through 2027.");
@@ -406,6 +429,7 @@ namespace RvtMcp.Server
                 throw new ArgumentException("open_mode must be auto, background, or ui.");
             if (!new[] { "none", "in_place", "copy" }.Contains(saveMode, StringComparer.OrdinalIgnoreCase))
                 throw new ArgumentException("save_mode must be none, in_place, or copy.");
+            WorksharedCentralJobPolicy.ValidateModes(worksharedMode, worksharedSaveMode, worksetOpenMode);
         }
 
         private static Process StartSupervisor(string jobDirectory)
@@ -454,6 +478,9 @@ namespace RvtMcp.Server
                 .Where(value => value != null)
                 .ToArray();
         }
+
+        private static string[] GetJsonFilePaths(string directory) =>
+            Directory.Exists(directory) ? Directory.GetFiles(directory, "*.json") : Array.Empty<string>();
 
         private static object ExistingExtensionResult(
             string requestPath,
