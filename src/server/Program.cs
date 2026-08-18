@@ -737,17 +737,18 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                 var config = ServerState.Config ?? new RvtMcpConfig();
                 return JsonConvert.SerializeObject(FileJobManager.Start(
                     new[] { path }, target_version, System.Text.Json.JsonSerializer.Serialize(steps ?? Array.Empty<JsonElement>()), 1, open_mode, save_mode,
-                    audit_on_open, output_directory, config.BatchMaxWorkersOrDefault), Formatting.Indented);
+                    audit_on_open, output_directory, 0, config.BatchMaxWorkersOrDefault), Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
         }
 
-        [McpServerTool(Name = "revit_start_file_batch", Destructive = true), System.ComponentModel.Description("Start an autonomous batch over .rvt files or folders with a fixed explicit worker pool. Returns immediately with job_id; each isolated Revit worker claims files from one durable queue.")]
+        [McpServerTool(Name = "revit_start_file_batch", Destructive = true), System.ComponentModel.Description("Start an autonomous batch over .rvt files or folders with a fixed explicit worker pool. Returns immediately with job_id; each isolated Revit worker claims files from one durable queue. Worker starts, including replacements, are staggered by worker_start_delay_ms.")]
         public static string StartFileBatch(
             string[] inputs,
             string target_version,
             JsonElement[] steps = null,
             int worker_count = 1,
+            int worker_start_delay_ms = FileJobManager.DefaultWorkerStartDelayMs,
             string open_mode = "auto",
             string save_mode = "none",
             bool audit_on_open = false,
@@ -758,12 +759,12 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                 var config = ServerState.Config ?? new RvtMcpConfig();
                 return JsonConvert.SerializeObject(FileJobManager.Start(
                     inputs, target_version, System.Text.Json.JsonSerializer.Serialize(steps ?? Array.Empty<JsonElement>()), worker_count, open_mode, save_mode,
-                    audit_on_open, output_directory, config.BatchMaxWorkersOrDefault), Formatting.Indented);
+                    audit_on_open, output_directory, worker_start_delay_ms, config.BatchMaxWorkersOrDefault), Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
         }
 
-        [McpServerTool(Name = "revit_set_file_job_workers", Destructive = true), System.ComponentModel.Description("Change the explicit worker count for a running file batch. Added workers start independently; removed workers finish their current file and then exit.")]
+        [McpServerTool(Name = "revit_set_file_job_workers", Destructive = true), System.ComponentModel.Description("Change the explicit worker count for a running file batch. Added workers follow the job's worker_start_delay_ms; removed workers finish their current file and then exit.")]
         public static string SetFileJobWorkers(string job_id, int worker_count)
         {
             try

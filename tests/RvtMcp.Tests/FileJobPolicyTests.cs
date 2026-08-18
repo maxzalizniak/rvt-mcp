@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using RvtMcp.Plugin;
+using RvtMcp.Plugin.Batch;
 using RvtMcp.Server;
 using Xunit;
 
@@ -47,6 +48,31 @@ namespace RvtMcp.Tests
         }
 
         [Fact]
+        public void Worker_start_delay_defaults_to_ten_seconds()
+        {
+            Assert.Equal(10000, FileJobManager.DefaultWorkerStartDelayMs);
+            Assert.Equal(10000, new FileJobDefinition().WorkerStartDelayMs);
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(60000)]
+        [InlineData(600000)]
+        public void Worker_start_delay_accepts_supported_bounds(int delayMs)
+        {
+            FileJobManager.ValidateWorkerStartDelay(delayMs);
+        }
+
+        [Theory]
+        [InlineData(-1)]
+        [InlineData(600001)]
+        public void Worker_start_delay_rejects_values_outside_supported_bounds(int delayMs)
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                FileJobManager.ValidateWorkerStartDelay(delayMs));
+        }
+
+        [Fact]
         public void Win32_modal_button_policy_prefers_always_load_to_unknown_buttons()
         {
             Assert.True(WorkerWindowMonitor.ButtonPriority("Always Load") <
@@ -83,6 +109,33 @@ namespace RvtMcp.Tests
             var step = Assert.Single(FileJobManager.ParseSteps(json));
             Assert.Equal("revit_analyze_model_statistics", step.Tool);
             Assert.Equal(100000, step.Params.Value<int>("maxElements"));
+        }
+
+        [Fact]
+        public void Batch_step_requires_a_non_empty_tool_name()
+        {
+            var error = Assert.Throws<ArgumentException>(() =>
+                FileJobManager.ParseSteps(@"[{""name"":""revit_analyze_model_statistics"",""arguments"":{}}]"));
+
+            Assert.Equal("steps[0].tool must be a non-empty string.", error.Message);
+        }
+
+        [Fact]
+        public void Batch_step_rejects_non_object_params()
+        {
+            var error = Assert.Throws<ArgumentException>(() =>
+                FileJobManager.ParseSteps(@"[{""tool"":""revit_analyze_model_statistics"",""params"":[]}]"));
+
+            Assert.Equal("steps[0].params must be an object when provided.", error.Message);
+        }
+
+        [Fact]
+        public void Batch_step_allows_omitted_params_as_an_empty_object()
+        {
+            var step = Assert.Single(FileJobManager.ParseSteps(
+                @"[{""tool"":""revit_analyze_model_statistics""}]"));
+
+            Assert.Empty(step.Params);
         }
     }
 }

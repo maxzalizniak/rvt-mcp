@@ -5319,7 +5319,7 @@
     },
     {
       "name": "revit_set_file_job_workers",
-      "description_hash": "sha256:5f14caa8c37e970ff7f922e9174eb6aad5fa1b676eaac83b64d3d05c7fa67ad4",
+      "description_hash": "sha256:75ba75d9ed0f645434cc564399a917949eccea18cffaac7586e33b6b0cde7538",
       "inputSchema": {
         "properties": {
           "job_id": {
@@ -5952,7 +5952,7 @@
     },
     {
       "name": "revit_start_file_batch",
-      "description_hash": "sha256:479e2fc5cda9df8e1f6b59f14b9975cbd13f56da84a99bc9e6ea0f6b995e30c1",
+      "description_hash": "sha256:d7f3dfd848c01ccfab225abe5c90d92d6b8028dc3c4bc8d416682d70015d5110",
       "inputSchema": {
         "properties": {
           "audit_on_open": {
@@ -5984,6 +5984,10 @@
             "type": "String"
           },
           "worker_count": {
+            "description": "",
+            "type": "Int32"
+          },
+          "worker_start_delay_ms": {
             "description": "",
             "type": "Int32"
           }

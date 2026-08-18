@@ -13,6 +13,41 @@ revit_start_file_job and revit_start_file_batch return job_id immediately.
 Poll revit_get_file_job; change parallelism through
 revit_set_file_job_workers; cancel through revit_cancel_file_job.
 
+`worker_count` remains the explicit desired pool size. For batches, worker
+process starts are separated by `worker_start_delay_ms`, which defaults to
+10,000 ms and accepts 0 through 600,000 ms. The first worker starts immediately;
+the interval applies to every later start, including scale-up workers and
+replacements after an unexpected exit. `worker_count=1` therefore has no added
+startup wait. Set the delay to 0 only when intentionally restoring the legacy
+simultaneous-start behavior.
+
+The supervisor stops launching replacements after three consecutive workers
+fail to launch or exit without claiming a file while pending work remains. A
+new worker's first file claim resets this counter; reaching plugin `ready`
+alone does not, because a licensing failure can happen later in Revit startup.
+If another healthy worker remains, it continues draining the durable queue at
+reduced parallelism. If none remains, pending items fail with
+`WORKER_START_FAILURE_LIMIT`; the original launch exception or exit code is
+retained in job status. This bounds licensing or identity startup storms
+instead of hiding them behind unlimited retries.
+
+The chosen delay is stored in `job.json`. `revit_get_file_job` reports it as
+`worker_start_delay_ms` and exposes durable launch timing and circuit-breaker
+state from `supervisor.json`. This is an additive tool API change; no global
+config, environment variable, or server CLI flag is required.
+
+Server-managed Revit processes do not inherit the MCP host's environment
+verbatim. Before interactive, test, or batch launches, the server rebuilds the
+standard Windows environment for the current user and then adds only the
+required `RVT_MCP_*` variables. This keeps Autodesk Licensing startup
+independent of hosts that intentionally sanitize child-process environments
+and avoids forwarding host-specific secrets into Revit.
+
+Every batch step must be an object with a non-empty `tool`. `params` may be
+omitted (equivalent to `{}`), but when present it must be an object. Invalid
+steps are rejected before a job directory, supervisor, or Revit worker is
+created.
+
 Example step payload:
 
     [

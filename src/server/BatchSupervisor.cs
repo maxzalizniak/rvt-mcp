@@ -21,12 +21,20 @@ namespace RvtMcp.Server
             var definition = FileJobManager.ReadJson<FileJobDefinition>(Path.Combine(jobDirectory, "job.json"));
             var workers = new Dictionary<string, Process>(StringComparer.OrdinalIgnoreCase);
             var stopping = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var productiveWorkers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var windowMonitors = new Dictionary<string, WorkerWindowMonitor>(StringComparer.OrdinalIgnoreCase);
+            var supervisorStatePath = Path.Combine(jobDirectory, "supervisor.json");
+            var launchState = File.Exists(supervisorStatePath)
+                ? FileJobManager.ReadJson<BatchWorkerLaunchState>(supervisorStatePath)
+                : new BatchWorkerLaunchState();
 
             while (!cancellationToken.IsCancellationRequested)
             {
                 var control = FileJobManager.ReadJson<FileJobControl>(Path.Combine(jobDirectory, "control.json"));
-                ReapExitedWorkers(jobDirectory, workers, stopping);
+                if (ObserveProductiveWorkers(jobDirectory, workers.Keys, productiveWorkers, launchState))
+                    FileJobManager.WriteJsonAtomic(supervisorStatePath, launchState);
+                if (ReapExitedWorkers(jobDirectory, workers, stopping, productiveWorkers, windowMonitors, launchState))
+                    FileJobManager.WriteJsonAtomic(supervisorStatePath, launchState);
                 InspectWorkerLiveness(jobDirectory, workers, windowMonitors);
 
                 if (control.ForceCancel)
@@ -54,9 +62,41 @@ namespace RvtMcp.Server
                     var needed = Math.Min(Math.Max(0, control.DesiredWorkers - activeWorkers.Count), pendingCount);
                     for (var index = 0; index < needed; index++)
                     {
+                        var now = DateTime.UtcNow;
+                        if (!BatchWorkerLaunchPolicy.CanStart(launchState, now))
+                            break;
+
                         var workerId = "w-" + Guid.NewGuid().ToString("N").Substring(0, 8);
-                        workers[workerId] = StartRevitWorker(definition.TargetVersion, jobDirectory, workerId);
-                        windowMonitors[workerId] = new WorkerWindowMonitor();
+                        BatchWorkerLaunchPolicy.RecordStart(launchState, now, definition.WorkerStartDelayMs);
+                        FileJobManager.WriteJsonAtomic(supervisorStatePath, launchState);
+                        try
+                        {
+                            workers[workerId] = StartRevitWorker(definition.TargetVersion, jobDirectory, workerId);
+                            windowMonitors[workerId] = new WorkerWindowMonitor();
+                        }
+                        catch (Exception ex)
+                        {
+                            var failure = ex.GetType().Name + ": " + ex.Message;
+                            FileJobManager.WriteJsonAtomic(Path.Combine(jobDirectory, "workers", workerId + ".json"), new
+                            {
+                                worker_id = workerId,
+                                state = "launch_failed",
+                                error = failure,
+                                finished_utc = DateTime.UtcNow
+                            });
+                            BatchWorkerLaunchPolicy.RecordStartupFailure(launchState, failure, DateTime.UtcNow);
+                            FileJobManager.WriteJsonAtomic(supervisorStatePath, launchState);
+                        }
+                    }
+
+                    if (launchState.StartFailureLimitReached &&
+                        workers.Values.All(process => process.HasExited))
+                    {
+                        FailPendingItems(
+                            jobDirectory,
+                            "WORKER_START_FAILURE_LIMIT",
+                            $"No batch worker claimed a file after {launchState.ConsecutiveStartupFailures} consecutive startup failures. Last failure: {launchState.LastStartupFailure}");
+                        return 0;
                     }
                 }
 
@@ -90,6 +130,7 @@ namespace RvtMcp.Server
                 UseShellExecute = false,
                 WorkingDirectory = Path.GetDirectoryName(executable)
             };
+            WindowsUserEnvironment.ApplyTo(info);
             info.Environment["RVT_MCP_BATCH_JOB_DIR"] = jobDirectory;
             info.Environment["RVT_MCP_BATCH_WORKER_ID"] = workerId;
             info.Environment["RVT_MCP_SESSION_ROLE"] = "batch";
@@ -104,26 +145,72 @@ namespace RvtMcp.Server
             return process;
         }
 
-        private static void ReapExitedWorkers(
+        private static bool ReapExitedWorkers(
             string jobDirectory,
             Dictionary<string, Process> workers,
-            HashSet<string> stopping)
+            HashSet<string> stopping,
+            HashSet<string> productiveWorkers,
+            Dictionary<string, WorkerWindowMonitor> windowMonitors,
+            BatchWorkerLaunchState launchState)
         {
+            var stateChanged = false;
             foreach (var pair in workers.Where(pair => pair.Value.HasExited).ToList())
             {
-                MarkStrandedItemsFailed(jobDirectory, pair.Key, pair.Value.Id, pair.Value.ExitCode);
+                var stoppedBySupervisor = stopping.Contains(pair.Key);
+                var claimedWork = productiveWorkers.Contains(pair.Key);
+                var exitCode = pair.Value.ExitCode;
+                MarkStrandedItemsFailed(jobDirectory, pair.Key, pair.Value.Id, exitCode);
                 FileJobManager.WriteJsonAtomic(Path.Combine(jobDirectory, "workers", pair.Key + ".json"), new
                 {
                     worker_id = pair.Key,
                     pid = pair.Value.Id,
                     state = "exited",
-                    exit_code = pair.Value.ExitCode,
+                    exit_code = exitCode,
                     finished_utc = DateTime.UtcNow
                 });
                 pair.Value.Dispose();
                 workers.Remove(pair.Key);
                 stopping.Remove(pair.Key);
+                productiveWorkers.Remove(pair.Key);
+                windowMonitors.Remove(pair.Key);
+                var pendingWorkRemains = Directory.GetFiles(
+                    Path.Combine(jobDirectory, "pending"), "*.json").Length > 0;
+                if (!stoppedBySupervisor && !claimedWork && pendingWorkRemains)
+                {
+                    BatchWorkerLaunchPolicy.RecordStartupFailure(
+                        launchState,
+                        "Worker " + pair.Key + " exited before claiming a file with code " + exitCode + ".",
+                        DateTime.UtcNow);
+                    stateChanged = true;
+                }
             }
+            return stateChanged;
+        }
+
+        private static bool ObserveProductiveWorkers(
+            string jobDirectory,
+            IEnumerable<string> workerIds,
+            HashSet<string> productiveWorkers,
+            BatchWorkerLaunchState launchState)
+        {
+            var stateChanged = false;
+            foreach (var workerId in workerIds)
+            {
+                if (productiveWorkers.Contains(workerId))
+                    continue;
+                try
+                {
+                    var status = JObject.Parse(File.ReadAllText(
+                        Path.Combine(jobDirectory, "workers", workerId + ".json")));
+                    if (string.IsNullOrWhiteSpace(status.Value<string>("current_file")))
+                        continue;
+                    productiveWorkers.Add(workerId);
+                    BatchWorkerLaunchPolicy.RecordProductiveStart(launchState, DateTime.UtcNow);
+                    stateChanged = true;
+                }
+                catch { }
+            }
+            return stateChanged;
         }
 
         private static void InspectWorkerLiveness(
@@ -214,6 +301,31 @@ namespace RvtMcp.Server
                         OutputPath = item.OutputPath,
                         State = "skipped",
                         Reason = reason,
+                        FinishedUtc = DateTime.UtcNow
+                    });
+                    File.Delete(claimed);
+                }
+                catch (IOException) { }
+            }
+        }
+
+        private static void FailPendingItems(string jobDirectory, string reason, string error)
+        {
+            foreach (var pendingPath in Directory.GetFiles(Path.Combine(jobDirectory, "pending"), "*.json"))
+            {
+                try
+                {
+                    var item = JsonConvert.DeserializeObject<FileJobItem>(File.ReadAllText(pendingPath));
+                    var claimed = Path.Combine(jobDirectory, "running", item.ItemId + ".startup-failed.json");
+                    File.Move(pendingPath, claimed);
+                    FileJobManager.WriteJsonAtomic(Path.Combine(jobDirectory, "failed", item.ItemId + ".json"), new FileJobItemResult
+                    {
+                        ItemId = item.ItemId,
+                        Path = item.Path,
+                        OutputPath = item.OutputPath,
+                        State = "failed",
+                        Reason = reason,
+                        Error = error,
                         FinishedUtc = DateTime.UtcNow
                     });
                     File.Delete(claimed);

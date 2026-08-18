@@ -12,6 +12,9 @@ namespace RvtMcp.Server
 {
     internal static class FileJobManager
     {
+        internal const int DefaultWorkerStartDelayMs = 10000;
+        internal const int MaxWorkerStartDelayMs = 600000;
+
         internal static string JobsRoot =>
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RvtMcp", "jobs");
 
@@ -24,11 +27,14 @@ namespace RvtMcp.Server
             string saveMode,
             bool auditOnOpen,
             string outputDirectory,
+            int workerStartDelayMs,
             int maxWorkers)
         {
             ValidateModes(targetVersion, openMode, saveMode);
             if (workerCount < 1 || workerCount > maxWorkers)
                 throw new ArgumentOutOfRangeException(nameof(workerCount), $"worker_count must be between 1 and {maxWorkers}.");
+            ValidateWorkerStartDelay(workerStartDelayMs);
+            var steps = ParseSteps(stepsJson);
 
             var paths = ExpandInputs(inputs).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (paths.Count == 0)
@@ -49,7 +55,8 @@ namespace RvtMcp.Server
                 OutputDirectory = string.IsNullOrWhiteSpace(outputDirectory) ? null : Path.GetFullPath(outputDirectory),
                 CreatedUtc = DateTime.UtcNow,
                 InitialWorkerCount = workerCount,
-                Steps = ParseSteps(stepsJson)
+                WorkerStartDelayMs = workerStartDelayMs,
+                Steps = steps
             };
             WriteJsonAtomic(Path.Combine(jobDirectory, "job.json"), definition);
             WriteJsonAtomic(Path.Combine(jobDirectory, "control.json"), new FileJobControl
@@ -94,7 +101,17 @@ namespace RvtMcp.Server
 
             var supervisor = StartSupervisor(jobDirectory);
             File.WriteAllText(Path.Combine(jobDirectory, "supervisor.pid"), supervisor.Id.ToString());
-            return new { job_id = jobId, state = "queued", queued, skipped, worker_count = workerCount, supervisor_pid = supervisor.Id, job_directory = jobDirectory };
+            return new
+            {
+                job_id = jobId,
+                state = "queued",
+                queued,
+                skipped,
+                worker_count = workerCount,
+                worker_start_delay_ms = workerStartDelayMs,
+                supervisor_pid = supervisor.Id,
+                job_directory = jobDirectory
+            };
         }
 
         internal static object Get(string jobId)
@@ -104,6 +121,7 @@ namespace RvtMcp.Server
             var control = ReadJson<FileJobControl>(Path.Combine(directory, "control.json"));
             var workers = Directory.GetFiles(Path.Combine(directory, "workers"), "*.json")
                 .Select(path => TryReadJObject(path)).Where(value => value != null).ToArray();
+            var supervisor = TryReadJObject(Path.Combine(directory, "supervisor.json"));
             var counts = new Dictionary<string, int>();
             foreach (var state in new[] { "pending", "running", "completed", "failed", "skipped" })
                 counts[state] = Directory.GetFiles(Path.Combine(directory, state), "*.json").Length;
@@ -122,10 +140,12 @@ namespace RvtMcp.Server
                 state = stateName,
                 target_version = definition.TargetVersion,
                 desired_workers = control.DesiredWorkers,
+                worker_start_delay_ms = definition.WorkerStartDelayMs,
                 cancel_requested = control.CancelRequested,
                 counts,
                 progress_percent = total == 0 ? 100 : (int)Math.Round(finished * 100d / total),
                 workers,
+                supervisor,
                 results,
                 job_directory = directory
             };
@@ -177,11 +197,27 @@ namespace RvtMcp.Server
             if (string.IsNullOrWhiteSpace(stepsJson))
                 return new List<FileJobStep>();
             var array = JArray.Parse(stepsJson);
-            return array.Select(token => new FileJobStep
+            var result = new List<FileJobStep>();
+            for (var index = 0; index < array.Count; index++)
             {
-                Tool = token.Value<string>("tool"),
-                Params = token["params"] as JObject ?? new JObject()
-            }).ToList();
+                if (!(array[index] is JObject step))
+                    throw new ArgumentException($"steps[{index}] must be an object.");
+
+                var tool = step.Value<string>("tool");
+                if (string.IsNullOrWhiteSpace(tool))
+                    throw new ArgumentException($"steps[{index}].tool must be a non-empty string.");
+
+                var paramsToken = step["params"];
+                if (paramsToken != null && paramsToken.Type != JTokenType.Null && !(paramsToken is JObject))
+                    throw new ArgumentException($"steps[{index}].params must be an object when provided.");
+
+                result.Add(new FileJobStep
+                {
+                    Tool = tool,
+                    Params = paramsToken as JObject ?? new JObject()
+                });
+            }
+            return result;
         }
 
         internal static IEnumerable<string> ExpandInputs(IEnumerable<string> inputs)
@@ -208,6 +244,14 @@ namespace RvtMcp.Server
                 return true;
             var stem = Path.GetFileNameWithoutExtension(name);
             return System.Text.RegularExpressions.Regex.IsMatch(stem, @"\.\d{4}$");
+        }
+
+        internal static void ValidateWorkerStartDelay(int workerStartDelayMs)
+        {
+            if (workerStartDelayMs < 0 || workerStartDelayMs > MaxWorkerStartDelayMs)
+                throw new ArgumentOutOfRangeException(
+                    nameof(workerStartDelayMs),
+                    $"worker_start_delay_ms must be between 0 and {MaxWorkerStartDelayMs}.");
         }
 
         private static string ResolveOutputPath(string source, FileJobDefinition definition)

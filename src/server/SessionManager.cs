@@ -103,6 +103,7 @@ namespace RvtMcp.Server
                 UseShellExecute = false,
                 WorkingDirectory = Path.GetDirectoryName(exe)
             };
+            WindowsUserEnvironment.ApplyTo(startInfo);
             startInfo.Environment["RVT_MCP_SESSION_ROLE"] = role;
             var process = Process.Start(startInfo)
                 ?? throw new InvalidOperationException("Revit process could not be started.");
