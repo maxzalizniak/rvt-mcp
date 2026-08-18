@@ -9,6 +9,7 @@ namespace RvtMcp.Plugin.Batch
         public int SchemaVersion { get; set; } = 1;
         public string JobId { get; set; }
         public string TargetVersion { get; set; }
+        public string VersionPolicy { get; set; }
         public string OpenMode { get; set; } = "auto";
         public string SaveMode { get; set; } = "none";
         // Schema v1 jobs predate workshared support and must remain reject-on-read.
@@ -62,6 +63,8 @@ namespace RvtMcp.Plugin.Batch
         public int WorkerPid { get; set; }
         public string SourceVersion { get; set; }
         public string ResultVersion { get; set; }
+        public bool UpgradeRequired { get; set; }
+        public string VersionPolicy { get; set; }
         public long ResultSize { get; set; }
         public DateTime? ResultWriteTimeUtc { get; set; }
         public string BackupCreated { get; set; }

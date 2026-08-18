@@ -107,22 +107,29 @@ namespace RvtMcp.Plugin.Batch
             {
                 var basic = BasicFileInfo.Extract(item.Path);
                 _currentResult.SourceVersion = basic.Format;
-                if (basic.IsWorkshared)
+                isWorkshared = basic.IsWorkshared;
+                if (isWorkshared && WorksharedCentralJobPolicy.ShouldReject(_job))
                 {
-                    isWorkshared = true;
-                    if (WorksharedCentralJobPolicy.ShouldReject(_job))
-                    {
-                        Complete(item, runningPath, "skipped", "WORKSHARED_NOT_SUPPORTED", null);
-                        return;
-                    }
-                    PrepareWorksharedItem(item, basic, out targetLease, out commitManifest);
-                }
-                if (!isWorkshared && !string.IsNullOrEmpty(basic.Format) &&
-                    basic.Format.IndexOf(_job.TargetVersion, StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    Complete(item, runningPath, "skipped", "TARGET_VERSION", null);
+                    Complete(item, runningPath, "skipped", "WORKSHARED_NOT_SUPPORTED", null);
                     return;
                 }
+
+                FileVersionDecision versionDecision;
+                try { versionDecision = FileVersionPolicy.Decide(_job, basic.Format, isWorkshared); }
+                catch (ArgumentException ex) { throw new BatchWorkerException("UNKNOWN_REVIT_VERSION", ex.Message); }
+                _currentResult.UpgradeRequired = versionDecision.UpgradeRequired;
+                _currentResult.VersionPolicy = versionDecision.EffectivePolicy;
+                if (string.Equals(versionDecision.Action, "fail", StringComparison.OrdinalIgnoreCase))
+                    throw new BatchWorkerException(
+                        versionDecision.Reason,
+                        "The source model is newer than the target Revit version.");
+                if (string.Equals(versionDecision.Action, "skip", StringComparison.OrdinalIgnoreCase))
+                {
+                    Complete(item, runningPath, "skipped", versionDecision.Reason, null);
+                    return;
+                }
+                if (isWorkshared)
+                    PrepareWorksharedItem(item, basic, out targetLease, out commitManifest);
 
                 var commands = _job.Steps.Select(step => ResolveCommand(step.Tool)).ToArray();
                 var uiOnly = commands.Any(command =>
@@ -278,11 +285,7 @@ namespace RvtMcp.Plugin.Batch
             if (basic.IsCentral && (string.IsNullOrWhiteSpace(basic.CentralPath) || !PathsEqual(basic.CentralPath, item.Path)))
                 throw new BatchWorkerException("CENTRAL_PATH_MISMATCH", "BasicFileInfo central path does not match the input path.");
 
-            var sourceYear = ParseRevitYear(basic.Format);
-            var targetYear = ParseRevitYear(_job.TargetVersion);
-            if (sourceYear > targetYear)
-                throw new BatchWorkerException("SOURCE_VERSION_NEWER_THAN_TARGET", "The central model is newer than the target Revit version.");
-            if (sourceYear < targetYear && !_job.AllowVersionUpgrade)
+            if (_currentResult.UpgradeRequired && !_job.AllowVersionUpgrade)
                 throw new BatchWorkerException("VERSION_UPGRADE_NOT_ALLOWED", "Set allow_version_upgrade=true to upgrade and replace this central model.");
 
             foreach (var artifact in new[] { item.BackupPath, item.ManifestPath })
@@ -365,14 +368,6 @@ namespace RvtMcp.Plugin.Batch
         private static bool PathsEqual(string left, string right) =>
             string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), StringComparison.OrdinalIgnoreCase);
 
-        private static int ParseRevitYear(string value)
-        {
-            var digits = new string((value ?? string.Empty).Where(char.IsDigit).ToArray());
-            if (digits.Length >= 4 && int.TryParse(digits.Substring(0, 4), out var year))
-                return year;
-            throw new BatchWorkerException("UNKNOWN_REVIT_VERSION", "Could not determine the Revit file version.");
-        }
-
         private static void EnsureSourceUnchanged(WorksharedCommitManifest manifest)
         {
             var current = WorksharedCentralJobPolicy.ComputeSha256(manifest.SourcePath);
@@ -417,8 +412,18 @@ namespace RvtMcp.Plugin.Batch
             _currentResult.ResultVersion = basic.Format;
             _currentResult.ResultSize = info.Length;
             _currentResult.ResultWriteTimeUtc = info.LastWriteTimeUtc;
-            if (string.IsNullOrEmpty(basic.Format) ||
-                basic.Format.IndexOf(_job.TargetVersion, StringComparison.OrdinalIgnoreCase) < 0)
+            int resultYear;
+            int targetYear;
+            try
+            {
+                resultYear = FileVersionPolicy.ParseYear(basic.Format);
+                targetYear = FileVersionPolicy.ParseYear(_job.TargetVersion);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new BatchWorkerException("UNKNOWN_REVIT_VERSION", ex.Message);
+            }
+            if (resultYear != targetYear)
                 throw new BatchWorkerException("SAVE_VERSION_MISMATCH", "Saved file is not in target Revit version " + _job.TargetVersion + ".");
         }
 

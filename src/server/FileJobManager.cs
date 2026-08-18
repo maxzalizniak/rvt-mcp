@@ -21,6 +21,7 @@ namespace RvtMcp.Server
         internal static object Start(
             IEnumerable<string> inputs,
             string targetVersion,
+            string versionPolicy,
             string stepsJson,
             int workerCount,
             string openMode,
@@ -35,7 +36,7 @@ namespace RvtMcp.Server
             string worksetOpenMode,
             bool allowVersionUpgrade)
         {
-            ValidateModes(targetVersion, openMode, saveMode, worksharedMode, worksharedSaveMode, worksetOpenMode);
+            ValidateModes(targetVersion, versionPolicy, openMode, saveMode, worksharedMode, worksharedSaveMode, worksetOpenMode);
             if (workerCount < 1 || workerCount > maxWorkers)
                 throw new ArgumentOutOfRangeException(nameof(workerCount), $"worker_count must be between 1 and {maxWorkers}.");
             ValidateWorkerStartDelay(workerStartDelayMs);
@@ -57,9 +58,10 @@ namespace RvtMcp.Server
 
             var definition = new FileJobDefinition
             {
-                SchemaVersion = WorksharedCentralJobPolicy.CurrentSchemaVersion,
+                SchemaVersion = FileVersionPolicy.CurrentSchemaVersion,
                 JobId = jobId,
                 TargetVersion = targetVersion,
+                VersionPolicy = versionPolicy,
                 OpenMode = openMode,
                 SaveMode = saveMode,
                 AuditOnOpen = auditOnOpen,
@@ -167,6 +169,7 @@ namespace RvtMcp.Server
                 job_id = definition.JobId,
                 state = stateName,
                 target_version = definition.TargetVersion,
+                version_policy = definition.VersionPolicy ?? "legacy",
                 desired_workers = control.DesiredWorkers,
                 worker_start_delay_ms = definition.WorkerStartDelayMs,
                 inactivity_timeout_seconds = definition.InactivityTimeoutSeconds,
@@ -417,6 +420,7 @@ namespace RvtMcp.Server
 
         private static void ValidateModes(
             string targetVersion,
+            string versionPolicy,
             string openMode,
             string saveMode,
             string worksharedMode,
@@ -425,6 +429,7 @@ namespace RvtMcp.Server
         {
             if (!int.TryParse(targetVersion, out var year) || year < 2022 || year > 2027)
                 throw new ArgumentException("target_version must be 2022 through 2027.");
+            FileVersionPolicy.Validate(versionPolicy);
             if (!new[] { "auto", "background", "ui" }.Contains(openMode, StringComparer.OrdinalIgnoreCase))
                 throw new ArgumentException("open_mode must be auto, background, or ui.");
             if (!new[] { "none", "in_place", "copy" }.Contains(saveMode, StringComparer.OrdinalIgnoreCase))

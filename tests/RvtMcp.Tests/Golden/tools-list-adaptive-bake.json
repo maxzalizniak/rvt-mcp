@@ -5983,7 +5983,7 @@
     },
     {
       "name": "revit_start_file_batch",
-      "description_hash": "sha256:17120d0696acc959a4ed13ac1ddb2013e92d4a6c7fa21c2aaee4b3b881fa33be",
+      "description_hash": "sha256:13bc0c5417be657d19c15a1cfd3e32432accb0f168aeb14579ac14cffa8b729b",
       "inputSchema": {
         "properties": {
           "allow_version_upgrade": {
@@ -6022,6 +6022,10 @@
             "description": "",
             "type": "String"
           },
+          "version_policy": {
+            "description": "",
+            "type": "String"
+          },
           "worker_count": {
             "description": "",
             "type": "Int32"
@@ -6052,7 +6056,7 @@
     },
     {
       "name": "revit_start_file_job",
-      "description_hash": "sha256:2f64f245d7918879159819a3d60e87405f6d2f871ff9be75854d21f4fde46b0f",
+      "description_hash": "sha256:52c29f8e87891b0bf426bdbe6a9bddb11af1bd87e3cbecd53ab5820ab60f8b29",
       "inputSchema": {
         "properties": {
           "allow_version_upgrade": {
@@ -6088,6 +6092,10 @@
             "type": "JsonElement[]"
           },
           "target_version": {
+            "description": "",
+            "type": "String"
+          },
+          "version_policy": {
             "description": "",
             "type": "String"
           },

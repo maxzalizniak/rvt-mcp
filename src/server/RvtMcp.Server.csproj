@@ -40,6 +40,7 @@
     <Compile Include="..\shared\ToolBaker\BakedToolRuntimeSource.cs" Link="Shared\BakedToolRuntimeSource.cs" />
     <Compile Include="..\shared\Infrastructure\LegacyDataMigration.cs" Link="Shared\LegacyDataMigration.cs" />
     <Compile Include="..\shared\Batch\FileJobContracts.cs" Link="Shared\FileJobContracts.cs" />
+    <Compile Include="..\shared\Batch\FileVersionPolicy.cs" Link="Shared\FileVersionPolicy.cs" />
     <Compile Include="..\shared\Batch\WorksharedCentralJobPolicy.cs" Link="Shared\WorksharedCentralJobPolicy.cs" />
   </ItemGroup>
 

@@ -180,6 +180,76 @@ namespace RvtMcp.Tests
             Assert.Equal("replace_original_central", parameters.Single(p => p.Name == "workshared_save_mode").DefaultValue);
             Assert.Equal("open_all", parameters.Single(p => p.Name == "workset_open_mode").DefaultValue);
             Assert.Equal(false, parameters.Single(p => p.Name == "allow_version_upgrade").DefaultValue);
+            Assert.Equal("same_or_older", parameters.Single(p => p.Name == "version_policy").DefaultValue);
+        }
+
+        [Theory]
+        [InlineData("same_or_older")]
+        [InlineData("upgrade_only")]
+        [InlineData("same_version_only")]
+        public void Version_policy_accepts_the_supported_values(string policy)
+        {
+            FileVersionPolicy.Validate(policy);
+        }
+
+        [Fact]
+        public void Same_or_older_processes_a_target_version_file_without_upgrade()
+        {
+            var decision = FileVersionPolicy.Decide(NewVersionJob("same_or_older"), "Revit 2025", false);
+
+            Assert.Equal("process", decision.Action);
+            Assert.False(decision.UpgradeRequired);
+            Assert.Equal("same_or_older", decision.EffectivePolicy);
+        }
+
+        [Fact]
+        public void Same_or_older_processes_an_older_file_and_marks_upgrade_required()
+        {
+            var decision = FileVersionPolicy.Decide(NewVersionJob("same_or_older"), "Autodesk Revit 2024", false);
+
+            Assert.Equal("process", decision.Action);
+            Assert.True(decision.UpgradeRequired);
+        }
+
+        [Theory]
+        [InlineData("upgrade_only", "Revit 2025")]
+        [InlineData("same_version_only", "Revit 2024")]
+        public void Explicit_version_filters_report_a_controlled_skip(string policy, string sourceFormat)
+        {
+            var decision = FileVersionPolicy.Decide(NewVersionJob(policy), sourceFormat, false);
+
+            Assert.Equal("skip", decision.Action);
+            Assert.Equal("VERSION_POLICY_EXCLUDED", decision.Reason);
+        }
+
+        [Fact]
+        public void A_newer_source_fails_before_open_for_every_policy()
+        {
+            var decision = FileVersionPolicy.Decide(NewVersionJob("same_or_older"), "Revit 2026", false);
+
+            Assert.Equal("fail", decision.Action);
+            Assert.Equal("SOURCE_VERSION_NEWER_THAN_TARGET", decision.Reason);
+        }
+
+        [Fact]
+        public void Legacy_non_workshared_jobs_keep_the_target_version_skip()
+        {
+            var legacy = new FileJobDefinition { SchemaVersion = 2, TargetVersion = "2025" };
+            var decision = FileVersionPolicy.Decide(legacy, "Revit 2025", false);
+
+            Assert.Equal("skip", decision.Action);
+            Assert.Equal("TARGET_VERSION", decision.Reason);
+            Assert.Equal("upgrade_only", decision.EffectivePolicy);
+        }
+
+        [Fact]
+        public void Schema_two_workshared_jobs_keep_processing_target_version_files()
+        {
+            var legacy = new FileJobDefinition { SchemaVersion = 2, TargetVersion = "2025" };
+            var decision = FileVersionPolicy.Decide(legacy, "Revit 2025", true);
+
+            Assert.Equal("process", decision.Action);
+            Assert.Equal("same_or_older", decision.EffectivePolicy);
         }
 
         [Fact]
@@ -323,6 +393,13 @@ namespace RvtMcp.Tests
                 Directory.Delete(directory, recursive: true);
             }
         }
+
+        private static FileJobDefinition NewVersionJob(string versionPolicy) => new FileJobDefinition
+        {
+            SchemaVersion = FileVersionPolicy.CurrentSchemaVersion,
+            TargetVersion = "2025",
+            VersionPolicy = versionPolicy
+        };
 
         private static string HashText(string directory, string text)
         {

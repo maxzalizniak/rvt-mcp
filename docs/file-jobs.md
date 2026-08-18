@@ -66,7 +66,24 @@ UI document. save_mode is none, in_place, or copy.
 RevitBatchProcessor. When enabled, the worker opens through `OpenOptions.Audit`;
 it is never silently retried because Audit may delete or repair model data.
 
-Jobs skip numbered Revit backups and target-version non-workshared files.
+Jobs always skip numbered Revit backups. File-version selection is explicit:
+
+- `version_policy=same_or_older` (default) processes both older files and files
+  already in `target_version`; target-version files execute every step without
+  an upgrade;
+- `version_policy=upgrade_only` processes only older files;
+- `version_policy=same_version_only` processes only files already in
+  `target_version`.
+
+A source newer than `target_version` fails before Revit opens it. A file
+excluded by an explicit policy is a controlled `VERSION_POLICY_EXCLUDED` skip.
+Durable schema-v1/v2 jobs retain their historical selection behavior when a
+newer worker resumes them; only newly created schema-v3 jobs receive the new
+default. Status and per-file results report the effective policy and whether an
+upgrade was required.
+
+For non-workshared files, `save_mode=none` still closes without persisting model
+mutations. Use `save_mode=in_place` or `copy` when steps must change the RVT.
 
 For newly created jobs, a local file-based workshared central or local model defaults to
 `workshared_mode=detach_preserve_worksets`. The worker opens it detached while
