@@ -23,6 +23,11 @@ This file is machine-readable install instructions for AI coding agents (Claude 
 
 **Read these before touching anything. They exist so rvt-mcp stays predictable, auditable, and reversible.**
 
+### База для робочих гілок
+
+- Персональні feature-гілки завжди створюються від `fork/main`.
+- `upstream/master` використовується лише як reference або база для спеціально запланованої upstream-роботи.
+
 1. **Preview every change.** Use `-WhatIf`, `--dry-run`, or a printed diff before any write. Tell the user the exact file path and the exact change.
 2. **Use the client setup ZIP for client machines.** Do not fall back to `dotnet tool install`, source build, or repo clone unless the user explicitly asks for developer installation.
 3. **Two explicit approval gates — do not collapse without the user saying so:**
