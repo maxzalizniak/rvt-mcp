@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Events;
 using Autodesk.Revit.UI;
@@ -96,24 +97,39 @@ namespace RvtMcp.Plugin.Batch
             };
             WriteWorkerState("opening", item.Path);
             Document document = null;
+            FileStream targetLease = null;
+            WorksharedCommitManifest commitManifest = null;
             var backupsBefore = FindNumberedBackups(item.Path);
             var useUi = false;
+            var isWorkshared = false;
 
             try
             {
                 var basic = BasicFileInfo.Extract(item.Path);
                 _currentResult.SourceVersion = basic.Format;
-                if (basic.IsWorkshared)
+                isWorkshared = basic.IsWorkshared;
+                if (isWorkshared && WorksharedCentralJobPolicy.ShouldReject(_job))
                 {
                     Complete(item, runningPath, "skipped", "WORKSHARED_NOT_SUPPORTED", null);
                     return;
                 }
-                if (!string.IsNullOrEmpty(basic.Format) &&
-                    basic.Format.IndexOf(_job.TargetVersion, StringComparison.OrdinalIgnoreCase) >= 0)
+
+                FileVersionDecision versionDecision;
+                try { versionDecision = FileVersionPolicy.Decide(_job, basic.Format, isWorkshared); }
+                catch (ArgumentException ex) { throw new BatchWorkerException("UNKNOWN_REVIT_VERSION", ex.Message); }
+                _currentResult.UpgradeRequired = versionDecision.UpgradeRequired;
+                _currentResult.VersionPolicy = versionDecision.EffectivePolicy;
+                if (string.Equals(versionDecision.Action, "fail", StringComparison.OrdinalIgnoreCase))
+                    throw new BatchWorkerException(
+                        versionDecision.Reason,
+                        "The source model is newer than the target Revit version.");
+                if (string.Equals(versionDecision.Action, "skip", StringComparison.OrdinalIgnoreCase))
                 {
-                    Complete(item, runningPath, "skipped", "TARGET_VERSION", null);
+                    Complete(item, runningPath, "skipped", versionDecision.Reason, null);
                     return;
                 }
+                if (isWorkshared)
+                    PrepareWorksharedItem(item, basic, out targetLease, out commitManifest);
 
                 var commands = _job.Steps.Select(step => ResolveCommand(step.Tool)).ToArray();
                 var uiOnly = commands.Any(command =>
@@ -122,13 +138,22 @@ namespace RvtMcp.Plugin.Batch
                 if (string.Equals(_job.OpenMode, "background", StringComparison.OrdinalIgnoreCase) && uiOnly)
                     throw new BatchWorkerException("UI_DOCUMENT_REQUIRED", "At least one step requires an active UI document.");
                 useUi = string.Equals(_job.OpenMode, "ui", StringComparison.OrdinalIgnoreCase) || uiOnly;
-                if (_job.AuditOnOpen)
+                if (_job.AuditOnOpen || isWorkshared)
                 {
                     var modelPath = ModelPathUtils.ConvertUserVisiblePathToModelPath(item.Path);
                     var openOptions = new OpenOptions { Audit = true };
+                    openOptions.Audit = _job.AuditOnOpen;
+                    if (isWorkshared)
+                    {
+                        openOptions.DetachFromCentralOption = DetachFromCentralOption.DetachAndPreserveWorksets;
+                        openOptions.SetOpenWorksetsConfiguration(CreateWorksetConfiguration(_job.WorksetOpenMode));
+                        UpdateManifest(commitManifest, "opening_detached");
+                    }
                     document = useUi
                         ? application.OpenAndActivateDocument(modelPath, openOptions, false).Document
                         : application.Application.OpenDocumentFile(modelPath, openOptions);
+                    if (isWorkshared)
+                        UpdateManifest(commitManifest, "opened_detached");
                 }
                 else
                 {
@@ -160,25 +185,52 @@ namespace RvtMcp.Plugin.Batch
                 }
 
                 WriteWorkerState("saving", item.Path);
-                if (string.Equals(_job.SaveMode, "in_place", StringComparison.OrdinalIgnoreCase))
+                if (isWorkshared)
+                {
+                    UpdateManifest(commitManifest, "steps_succeeded");
+                    var saveOptions = new SaveAsOptions
+                    {
+                        OverwriteExistingFile = true,
+                        Compact = true,
+                        MaximumBackups = 1
+                    };
+                    var worksharingOptions = new WorksharingSaveAsOptions { SaveAsCentral = true };
+                    saveOptions.SetWorksharingOptions(worksharingOptions);
+                    EnsureSourceUnchanged(commitManifest);
+                    UpdateManifest(commitManifest, "direct_save_started");
+                    document.SaveAs(item.Path, saveOptions);
+                    UpdateManifest(commitManifest, "saved_as_central");
+                    WorksharingUtils.RelinquishOwnership(
+                        document,
+                        new RelinquishOptions(true),
+                        new TransactWithCentralOptions());
+                    UpdateManifest(commitManifest, "ownership_relinquished");
+                }
+                else if (string.Equals(_job.SaveMode, "in_place", StringComparison.OrdinalIgnoreCase))
                     document.Save();
                 else if (string.Equals(_job.SaveMode, "copy", StringComparison.OrdinalIgnoreCase))
                     document.SaveAs(item.OutputPath, new SaveAsOptions { OverwriteExistingFile = true, Compact = true });
 
-                var resultPath = string.Equals(_job.SaveMode, "copy", StringComparison.OrdinalIgnoreCase)
+                var resultPath = isWorkshared
+                    ? item.Path
+                    : string.Equals(_job.SaveMode, "copy", StringComparison.OrdinalIgnoreCase)
                     ? item.OutputPath
                     : item.Path;
                 if (useUi)
                 {
                     QueueUiClose(application, item, runningPath, resultPath, backupsBefore,
-                        "completed", null, null);
+                        "completed", null, null, isWorkshared, commitManifest, targetLease);
+                    targetLease = null;
                     document = null;
                     return;
                 }
 
                 document.Close(false);
                 document = null;
-                VerifySavedResultAndBackup(resultPath, backupsBefore);
+                if (isWorkshared)
+                    FinalizeWorksharedDirectSave(item, commitManifest);
+                else
+                    VerifySavedResultAndBackup(resultPath, backupsBefore);
                 Complete(item, runningPath, "completed", null, null);
             }
             catch (BatchWorkerException ex)
@@ -186,22 +238,24 @@ namespace RvtMcp.Plugin.Batch
                 if (useUi && document != null)
                 {
                     QueueUiClose(application, item, runningPath, null, backupsBefore,
-                        "failed", ex.Code, ex.Message);
+                        FailureState(commitManifest), ex.Code, ex.Message, isWorkshared, commitManifest, targetLease);
+                    targetLease = null;
                     document = null;
                 }
                 else
-                    Complete(item, runningPath, "failed", ex.Code, ex.Message);
+                    Complete(item, runningPath, FailureState(commitManifest), ex.Code, ex.Message);
             }
             catch (Exception ex)
             {
                 if (useUi && document != null)
                 {
                     QueueUiClose(application, item, runningPath, null, backupsBefore,
-                        "failed", ex.GetType().Name, ex.ToString());
+                        FailureState(commitManifest), ex.GetType().Name, ex.ToString(), isWorkshared, commitManifest, targetLease);
+                    targetLease = null;
                     document = null;
                 }
                 else
-                    Complete(item, runningPath, "failed", ex.GetType().Name, ex.ToString());
+                    Complete(item, runningPath, FailureState(commitManifest), ex.GetType().Name, ex.ToString());
             }
             finally
             {
@@ -211,9 +265,132 @@ namespace RvtMcp.Plugin.Batch
                     catch { }
                 }
                 if (_pendingUiClose == null)
+                {
+                    targetLease?.Dispose();
                     _currentResult = null;
+                }
             }
         }
+
+        private void PrepareWorksharedItem(
+            FileJobItem item,
+            BasicFileInfo basic,
+            out FileStream lease,
+            out WorksharedCommitManifest manifest)
+        {
+            WorksharedCentralJobPolicy.EnsureSupportedLocalPath(item.Path);
+            string sourceWorksharingKind;
+            try { sourceWorksharingKind = WorksharedCentralJobPolicy.GetSourceWorksharingKind(basic.IsCentral, basic.IsLocal); }
+            catch (InvalidOperationException ex) { throw new BatchWorkerException("WORKSHARED_LOCAL_OR_CENTRAL_REQUIRED", ex.Message); }
+            if (basic.IsCentral && (string.IsNullOrWhiteSpace(basic.CentralPath) || !PathsEqual(basic.CentralPath, item.Path)))
+                throw new BatchWorkerException("CENTRAL_PATH_MISMATCH", "BasicFileInfo central path does not match the input path.");
+
+            if (_currentResult.UpgradeRequired && !_job.AllowVersionUpgrade)
+                throw new BatchWorkerException("VERSION_UPGRADE_NOT_ALLOWED", "Set allow_version_upgrade=true to upgrade and replace this central model.");
+
+            foreach (var artifact in new[] { item.BackupPath, item.ManifestPath })
+                if (File.Exists(artifact))
+                    throw new BatchWorkerException("ARTIFACT_COLLISION", "A workshared recovery artifact already exists: " + artifact);
+
+            lease = null;
+            manifest = null;
+            FileStream acquiredLease;
+            try { acquiredLease = WorksharedCentralJobPolicy.AcquireLease(item.Path); }
+            catch (IOException ex) { throw new BatchWorkerException("TARGET_LEASE_UNAVAILABLE", ex.Message); }
+            try
+            {
+                try { WorksharedCentralJobPolicy.ProbeExclusiveSourceAccess(item.Path); }
+                catch (IOException ex) { throw new BatchWorkerException("SOURCE_IN_USE", ex.Message); }
+                catch (UnauthorizedAccessException ex) { throw new BatchWorkerException("SOURCE_NOT_WRITABLE", ex.Message); }
+                try { WorksharedCentralJobPolicy.EnsureCommitCapacity(item.Path); }
+                catch (InvalidOperationException ex) { throw new BatchWorkerException("INSUFFICIENT_DISK_SPACE", ex.Message); }
+                var sourceHash = WorksharedCentralJobPolicy.ComputeSha256(item.Path);
+                manifest = new WorksharedCommitManifest
+                {
+                    JobId = _job.JobId,
+                    ItemId = item.ItemId,
+                    CommitId = item.CommitId,
+                    SourcePath = item.Path,
+                    SourceWorksharingKind = sourceWorksharingKind,
+                    SourceCentralPath = basic.CentralPath,
+                    BackupPath = item.BackupPath,
+                    SourceHash = sourceHash
+                };
+                _currentResult.CommitId = item.CommitId;
+                _currentResult.ManifestPath = item.ManifestPath;
+                _currentResult.SourceHash = sourceHash;
+                UpdateManifest(manifest, "prepared");
+
+                File.Copy(item.Path, item.BackupPath, overwrite: false);
+                using (var backup = new FileStream(item.BackupPath, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+                    backup.Flush(true);
+                manifest.BackupHash = WorksharedCentralJobPolicy.ComputeSha256(item.BackupPath);
+                if (!string.Equals(manifest.BackupHash, manifest.SourceHash, StringComparison.OrdinalIgnoreCase))
+                    throw new BatchWorkerException("BACKUP_VERIFICATION_FAILED", "The verified backup does not match the original workshared model.");
+                _currentResult.BackupCreated = item.BackupPath;
+                UpdateManifest(manifest, "backup_verified");
+                lease = acquiredLease;
+                acquiredLease = null;
+            }
+            finally
+            {
+                acquiredLease?.Dispose();
+            }
+        }
+
+        private static WorksetConfiguration CreateWorksetConfiguration(string mode)
+        {
+            var option = string.Equals(mode, "close_all", StringComparison.OrdinalIgnoreCase)
+                ? WorksetConfigurationOption.CloseAllWorksets
+                : string.Equals(mode, "last_viewed", StringComparison.OrdinalIgnoreCase)
+                    ? WorksetConfigurationOption.OpenLastViewed
+                    : WorksetConfigurationOption.OpenAllWorksets;
+            return new WorksetConfiguration(option);
+        }
+
+        private void FinalizeWorksharedDirectSave(FileJobItem item, WorksharedCommitManifest manifest)
+        {
+            VerifyWorksharedCentral(item.Path);
+            VerifySavedResult(item.Path);
+            manifest.ResultHash = WorksharedCentralJobPolicy.ComputeSha256(item.Path);
+            _currentResult.ResultHash = manifest.ResultHash;
+            UpdateManifest(manifest, "committed");
+            UpdateManifest(manifest, "post_commit_verified");
+        }
+
+        private void VerifyWorksharedCentral(string path)
+        {
+            var basic = BasicFileInfo.Extract(path);
+            if (!basic.IsWorkshared || !basic.IsCentral || string.IsNullOrWhiteSpace(basic.CentralPath) || !PathsEqual(basic.CentralPath, path))
+                throw new BatchWorkerException("CENTRAL_VERIFICATION_FAILED", "Saved model is not a central model at the expected path.");
+        }
+
+        private static bool PathsEqual(string left, string right) =>
+            string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), StringComparison.OrdinalIgnoreCase);
+
+        private static void EnsureSourceUnchanged(WorksharedCommitManifest manifest)
+        {
+            var current = WorksharedCentralJobPolicy.ComputeSha256(manifest.SourcePath);
+            if (!string.Equals(current, manifest.SourceHash, StringComparison.OrdinalIgnoreCase))
+                throw new BatchWorkerException("SOURCE_CHANGED_BEFORE_COMMIT", "The original workshared file changed during batch processing; replacement was cancelled.");
+        }
+
+        private void UpdateManifest(WorksharedCommitManifest manifest, string phase)
+        {
+            if (manifest == null)
+                return;
+            manifest.Phase = phase;
+            manifest.UpdatedUtc = DateTime.UtcNow;
+            _currentResult.LifecyclePhase = phase;
+            WriteJsonAtomic(_currentResult.ManifestPath, manifest, durable: true);
+            WriteJsonAtomic(Path.Combine(_jobDirectory, "manifests", manifest.ItemId + ".json"), manifest, durable: true);
+        }
+
+        private static string FailureState(WorksharedCommitManifest manifest) =>
+            manifest != null && new[] { "direct_save_started", "saved_as_central", "ownership_relinquished", "committed", "post_commit_verified", "recovery_required" }
+                .Contains(manifest.Phase, StringComparer.OrdinalIgnoreCase)
+                ? "recovery_required"
+                : "failed";
 
         private IRevitCommand ResolveCommand(string tool)
         {
@@ -235,8 +412,18 @@ namespace RvtMcp.Plugin.Batch
             _currentResult.ResultVersion = basic.Format;
             _currentResult.ResultSize = info.Length;
             _currentResult.ResultWriteTimeUtc = info.LastWriteTimeUtc;
-            if (string.IsNullOrEmpty(basic.Format) ||
-                basic.Format.IndexOf(_job.TargetVersion, StringComparison.OrdinalIgnoreCase) < 0)
+            int resultYear;
+            int targetYear;
+            try
+            {
+                resultYear = FileVersionPolicy.ParseYear(basic.Format);
+                targetYear = FileVersionPolicy.ParseYear(_job.TargetVersion);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new BatchWorkerException("UNKNOWN_REVIT_VERSION", ex.Message);
+            }
+            if (resultYear != targetYear)
                 throw new BatchWorkerException("SAVE_VERSION_MISMATCH", "Saved file is not in target Revit version " + _job.TargetVersion + ".");
         }
 
@@ -259,7 +446,10 @@ namespace RvtMcp.Plugin.Batch
             string[] backupsBefore,
             string state,
             string reason,
-            string error)
+            string error,
+            bool isWorkshared,
+            WorksharedCommitManifest commitManifest,
+            FileStream targetLease)
         {
             _pendingUiClose = new PendingUiClose
             {
@@ -269,7 +459,10 @@ namespace RvtMcp.Plugin.Batch
                 BackupsBefore = backupsBefore,
                 State = state,
                 Reason = reason,
-                Error = error
+                Error = error,
+                IsWorkshared = isWorkshared,
+                CommitManifest = commitManifest,
+                TargetLease = targetLease
             };
             WriteWorkerState("closing", item.Path);
             application.PostCommand(RevitCommandId.LookupPostableCommandId(PostableCommand.Close));
@@ -283,15 +476,21 @@ namespace RvtMcp.Plugin.Batch
             try
             {
                 if (pending.State == "completed")
-                    VerifySavedResultAndBackup(pending.ResultPath, pending.BackupsBefore);
+                {
+                    if (pending.IsWorkshared)
+                        FinalizeWorksharedDirectSave(pending.Item, pending.CommitManifest);
+                    else
+                        VerifySavedResultAndBackup(pending.ResultPath, pending.BackupsBefore);
+                }
                 Complete(pending.Item, pending.RunningPath, pending.State, pending.Reason, pending.Error);
             }
             catch (Exception ex)
             {
-                Complete(pending.Item, pending.RunningPath, "failed", ex.GetType().Name, ex.ToString());
+                Complete(pending.Item, pending.RunningPath, FailureState(pending.CommitManifest), ex.GetType().Name, ex.ToString());
             }
             finally
             {
+                pending.TargetLease?.Dispose();
                 _pendingUiClose = null;
                 _currentResult = null;
             }
@@ -317,7 +516,10 @@ namespace RvtMcp.Plugin.Batch
             _currentResult.Reason = reason;
             _currentResult.Error = error;
             _currentResult.FinishedUtc = DateTime.UtcNow;
-            var destinationState = state == "completed" ? "completed" : state == "skipped" ? "skipped" : "failed";
+            var destinationState = state == "completed" ? "completed"
+                : state == "skipped" ? "skipped"
+                : state == "recovery_required" ? "recovery"
+                : "failed";
             WriteJsonAtomic(Path.Combine(_jobDirectory, destinationState, item.ItemId + ".json"), _currentResult);
             try { File.Delete(runningPath); } catch { }
             WriteWorkerState("ready", null);
@@ -489,13 +691,21 @@ namespace RvtMcp.Plugin.Batch
         private static T ReadJson<T>(string path) =>
             JsonConvert.DeserializeObject<T>(File.ReadAllText(path));
 
-        private static void WriteJsonAtomic(string path, object value)
+        private static void WriteJsonAtomic(string path, object value, bool durable = false)
         {
             lock (JsonWriteSync)
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
                 var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                File.WriteAllText(temporary, JsonConvert.SerializeObject(value, Formatting.Indented));
+                var bytes = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(value, Formatting.Indented));
+                using (var stream = new FileStream(
+                    temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                    4096, durable ? FileOptions.WriteThrough : FileOptions.None))
+                {
+                    stream.Write(bytes, 0, bytes.Length);
+                    if (durable)
+                        stream.Flush(true);
+                }
                 if (File.Exists(path))
                     File.Replace(temporary, path, null);
                 else
@@ -518,6 +728,9 @@ namespace RvtMcp.Plugin.Batch
             public string State { get; set; }
             public string Reason { get; set; }
             public string Error { get; set; }
+            public bool IsWorkshared { get; set; }
+            public WorksharedCommitManifest CommitManifest { get; set; }
+            public FileStream TargetLease { get; set; }
         }
     }
 }

@@ -66,10 +66,61 @@ UI document. save_mode is none, in_place, or copy.
 RevitBatchProcessor. When enabled, the worker opens through `OpenOptions.Audit`;
 it is never silently retried because Audit may delete or repair model data.
 
-Jobs skip numbered Revit backups and target-version files. Central/workshared
-models are controlled skips in v1. Every saved result is re-read through
-BasicFileInfo, checked for non-zero size and timestamp, and reports any newly
-created numbered backup.
+Jobs always skip numbered Revit backups. File-version selection is explicit:
+
+- `version_policy=same_or_older` (default) processes both older files and files
+  already in `target_version`; target-version files execute every step without
+  an upgrade;
+- `version_policy=upgrade_only` processes only older files;
+- `version_policy=same_version_only` processes only files already in
+  `target_version`.
+
+A source newer than `target_version` fails before Revit opens it. A file
+excluded by an explicit policy is a controlled `VERSION_POLICY_EXCLUDED` skip.
+Durable schema-v1/v2 jobs retain their historical selection behavior when a
+newer worker resumes them; only newly created schema-v3 jobs receive the new
+default. Status and per-file results report the effective policy and whether an
+upgrade was required.
+
+For non-workshared files, `save_mode=none` still closes without persisting model
+mutations. Use `save_mode=in_place` or `copy` when steps must change the RVT.
+
+For newly created jobs, a local file-based workshared central or local model defaults to
+`workshared_mode=detach_preserve_worksets`. The worker opens it detached while
+preserving worksets, runs the requested steps, and uses Revit
+`SaveAsCentral=true` with overwrite enabled directly at the input path. Before
+Revit opens the model, the worker creates, flushes, hashes, and verifies a
+unique immutable backup. After save and close, it verifies the target version,
+`IsWorkshared`, `IsCentral`, and normalized `CentralPath == input path`.
+For a workshared local input this intentionally converts the file at the input
+path into a new file-based central; its recorded upstream central is never
+modified or synchronized.
+This applies regardless of the legacy `save_mode`, which continues to control
+only non-workshared files. Set `workshared_mode=reject` for the former controlled
+skip behavior.
+
+`workshared_save_mode=replace_original_central` is the only supported central
+save mode. `workset_open_mode` accepts `open_all` (default), `close_all`, or
+`last_viewed`. An older model is never upgraded and replaced unless
+`allow_version_upgrade=true`; a newer model is always rejected. Existing
+schema-v1 jobs that do not contain these fields remain reject-on-read.
+
+Same-path central replacement is deliberately restricted to local fixed
+volumes. UNC/mapped/network locations, Revit Server, Autodesk Docs/cloud paths,
+reparse-point paths, workshared files that are neither local nor central, locked targets, insufficient
+free space, and mismatched central paths fail before the detached open. Run it
+only in a maintenance window after users synchronize and stop working: the
+sidecar lease prevents competing rvt-mcp workers but cannot prove that no other
+Revit user has pending local changes.
+
+Lifecycle manifests and the unique backup are retained beside the source and
+in the job directory. A crash at or after `direct_save_started` is never
+retried destructively.
+Proven commits become completed with recovery metadata. Ambiguous states enter
+the `recovery` queue and the overall job reports `attention_required`; preserve
+all artifacts for manual recovery. Every ordinary saved result is re-read
+through BasicFileInfo, checked for non-zero size and timestamp, and reports any
+newly created numbered backup.
 
 `inactivity_timeout_seconds` is the soft inactivity threshold for a job. It
 defaults to 60 seconds, accepts 30 through 300, is stored in `job.json`, and is

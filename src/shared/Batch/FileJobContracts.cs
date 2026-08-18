@@ -6,10 +6,17 @@ namespace RvtMcp.Plugin.Batch
 {
     public sealed class FileJobDefinition
     {
+        public int SchemaVersion { get; set; } = 1;
         public string JobId { get; set; }
         public string TargetVersion { get; set; }
+        public string VersionPolicy { get; set; }
         public string OpenMode { get; set; } = "auto";
         public string SaveMode { get; set; } = "none";
+        // Schema v1 jobs predate workshared support and must remain reject-on-read.
+        public string WorksharedMode { get; set; } = "reject";
+        public string WorksharedSaveMode { get; set; } = "replace_original_central";
+        public string WorksetOpenMode { get; set; } = "open_all";
+        public bool AllowVersionUpgrade { get; set; }
         public bool AuditOnOpen { get; set; }
         public string OutputDirectory { get; set; }
         public DateTime CreatedUtc { get; set; }
@@ -30,6 +37,9 @@ namespace RvtMcp.Plugin.Batch
         public string ItemId { get; set; }
         public string Path { get; set; }
         public string OutputPath { get; set; }
+        public string CommitId { get; set; }
+        public string BackupPath { get; set; }
+        public string ManifestPath { get; set; }
         public DateTime QueuedUtc { get; set; }
     }
 
@@ -53,12 +63,36 @@ namespace RvtMcp.Plugin.Batch
         public int WorkerPid { get; set; }
         public string SourceVersion { get; set; }
         public string ResultVersion { get; set; }
+        public bool UpgradeRequired { get; set; }
+        public string VersionPolicy { get; set; }
         public long ResultSize { get; set; }
         public DateTime? ResultWriteTimeUtc { get; set; }
         public string BackupCreated { get; set; }
+        public string LifecyclePhase { get; set; }
+        public string CommitId { get; set; }
+        public string ManifestPath { get; set; }
+        public string SourceHash { get; set; }
+        public string ResultHash { get; set; }
         public DateTime StartedUtc { get; set; }
         public DateTime FinishedUtc { get; set; }
         public JArray Steps { get; set; } = new JArray();
         public JArray Dialogs { get; set; } = new JArray();
+    }
+
+    public sealed class WorksharedCommitManifest
+    {
+        public string JobId { get; set; }
+        public string ItemId { get; set; }
+        public string CommitId { get; set; }
+        public string Phase { get; set; }
+        public string SourcePath { get; set; }
+        public string SourceWorksharingKind { get; set; }
+        public string SourceCentralPath { get; set; }
+        public string BackupPath { get; set; }
+        public string SourceHash { get; set; }
+        public string ResultHash { get; set; }
+        public string BackupHash { get; set; }
+        public DateTime UpdatedUtc { get; set; }
+        public string Error { get; set; }
     }
 }

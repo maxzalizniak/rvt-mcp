@@ -24,6 +24,7 @@ using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using RvtMcp.Plugin.Batch;
 
 namespace RvtMcp.Server
 {
@@ -722,7 +723,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
     [McpServerToolType, Toolset("documents")]
     public class DocumentWriteTools
     {
-        [McpServerTool(Name = "revit_start_file_job", Destructive = true), System.ComponentModel.Description("Start one isolated full-cycle Revit file job and return immediately with job_id. steps is an array of existing MCP tool calls. inactivity_timeout_seconds defaults to 60 and controls the soft warning threshold; the worker opens, executes, optionally saves, closes, and exits.")]
+        [McpServerTool(Name = "revit_start_file_job", Destructive = true), System.ComponentModel.Description("Start one isolated full-cycle Revit file job and return immediately with job_id. version_policy defaults to same_or_older, so target-version files still execute every step; use upgrade_only only for an explicit upgrader. Local workshared files use verified-backup SaveAsCentral semantics, and their version upgrades require allow_version_upgrade=true.")]
         public static string StartFileJob(
             string path,
             string target_version,
@@ -731,19 +732,25 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
             string save_mode = "none",
             bool audit_on_open = false,
             int inactivity_timeout_seconds = FileJobWatchdogPolicy.DefaultInactivityTimeoutSeconds,
-            string output_directory = "")
+            string output_directory = "",
+            string workshared_mode = WorksharedCentralJobPolicy.DefaultMode,
+            string workshared_save_mode = WorksharedCentralJobPolicy.DefaultSaveMode,
+            string workset_open_mode = "open_all",
+            bool allow_version_upgrade = false,
+            string version_policy = FileVersionPolicy.DefaultPolicy)
         {
             try
             {
                 var config = ServerState.Config ?? new RvtMcpConfig();
                 return JsonConvert.SerializeObject(FileJobManager.Start(
-                    new[] { path }, target_version, System.Text.Json.JsonSerializer.Serialize(steps ?? Array.Empty<JsonElement>()), 1, open_mode, save_mode,
-                    audit_on_open, output_directory, 0, inactivity_timeout_seconds, config.BatchMaxWorkersOrDefault), Formatting.Indented);
+                    new[] { path }, target_version, version_policy, System.Text.Json.JsonSerializer.Serialize(steps ?? Array.Empty<JsonElement>()), 1, open_mode, save_mode,
+                    audit_on_open, output_directory, 0, inactivity_timeout_seconds, config.BatchMaxWorkersOrDefault,
+                    workshared_mode, workshared_save_mode, workset_open_mode, allow_version_upgrade), Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
         }
 
-        [McpServerTool(Name = "revit_start_file_batch", Destructive = true), System.ComponentModel.Description("Start an autonomous batch over .rvt files or folders with a fixed explicit worker pool. Returns immediately with job_id; each isolated Revit worker claims files from one durable queue. Worker starts, including replacements, are staggered by worker_start_delay_ms. inactivity_timeout_seconds defaults to the 60-second soft warning threshold.")]
+        [McpServerTool(Name = "revit_start_file_batch", Destructive = true), System.ComponentModel.Description("Start an autonomous .rvt batch with a fixed worker pool. version_policy defaults to same_or_older, so target-version files execute every step; use upgrade_only only for an explicit upgrader or same_version_only to exclude older inputs. Local workshared files use target-path leases and verified-backup SaveAsCentral semantics.")]
         public static string StartFileBatch(
             string[] inputs,
             string target_version,
@@ -754,14 +761,20 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
             string open_mode = "auto",
             string save_mode = "none",
             bool audit_on_open = false,
-            string output_directory = "")
+            string output_directory = "",
+            string workshared_mode = WorksharedCentralJobPolicy.DefaultMode,
+            string workshared_save_mode = WorksharedCentralJobPolicy.DefaultSaveMode,
+            string workset_open_mode = "open_all",
+            bool allow_version_upgrade = false,
+            string version_policy = FileVersionPolicy.DefaultPolicy)
         {
             try
             {
                 var config = ServerState.Config ?? new RvtMcpConfig();
                 return JsonConvert.SerializeObject(FileJobManager.Start(
-                    inputs, target_version, System.Text.Json.JsonSerializer.Serialize(steps ?? Array.Empty<JsonElement>()), worker_count, open_mode, save_mode,
-                    audit_on_open, output_directory, worker_start_delay_ms, inactivity_timeout_seconds, config.BatchMaxWorkersOrDefault), Formatting.Indented);
+                    inputs, target_version, version_policy, System.Text.Json.JsonSerializer.Serialize(steps ?? Array.Empty<JsonElement>()), worker_count, open_mode, save_mode,
+                    audit_on_open, output_directory, worker_start_delay_ms, inactivity_timeout_seconds, config.BatchMaxWorkersOrDefault,
+                    workshared_mode, workshared_save_mode, workset_open_mode, allow_version_upgrade), Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
         }
