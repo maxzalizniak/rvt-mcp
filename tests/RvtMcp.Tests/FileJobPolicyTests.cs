@@ -52,6 +52,7 @@ namespace RvtMcp.Tests
         {
             Assert.Equal(10000, FileJobManager.DefaultWorkerStartDelayMs);
             Assert.Equal(10000, new FileJobDefinition().WorkerStartDelayMs);
+            Assert.Equal(60, new FileJobDefinition().InactivityTimeoutSeconds);
         }
 
         [Theory]

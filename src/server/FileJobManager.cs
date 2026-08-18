@@ -28,12 +28,14 @@ namespace RvtMcp.Server
             bool auditOnOpen,
             string outputDirectory,
             int workerStartDelayMs,
+            int inactivityTimeoutSeconds,
             int maxWorkers)
         {
             ValidateModes(targetVersion, openMode, saveMode);
             if (workerCount < 1 || workerCount > maxWorkers)
                 throw new ArgumentOutOfRangeException(nameof(workerCount), $"worker_count must be between 1 and {maxWorkers}.");
             ValidateWorkerStartDelay(workerStartDelayMs);
+            FileJobWatchdogPolicy.ValidateInactivityTimeout(inactivityTimeoutSeconds);
             var steps = ParseSteps(stepsJson);
 
             var paths = ExpandInputs(inputs).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -42,7 +44,11 @@ namespace RvtMcp.Server
 
             var jobId = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
             var jobDirectory = GetJobDirectory(jobId);
-            foreach (var name in new[] { "pending", "running", "completed", "failed", "skipped", "workers", "logs" })
+            foreach (var name in new[]
+            {
+                "pending", "running", "completed", "failed", "skipped", "workers", "logs",
+                "watchdogs", "watchdog-requests"
+            })
                 Directory.CreateDirectory(Path.Combine(jobDirectory, name));
 
             var definition = new FileJobDefinition
@@ -56,6 +62,7 @@ namespace RvtMcp.Server
                 CreatedUtc = DateTime.UtcNow,
                 InitialWorkerCount = workerCount,
                 WorkerStartDelayMs = workerStartDelayMs,
+                InactivityTimeoutSeconds = inactivityTimeoutSeconds,
                 Steps = steps
             };
             WriteJsonAtomic(Path.Combine(jobDirectory, "job.json"), definition);
@@ -109,6 +116,7 @@ namespace RvtMcp.Server
                 skipped,
                 worker_count = workerCount,
                 worker_start_delay_ms = workerStartDelayMs,
+                inactivity_timeout_seconds = inactivityTimeoutSeconds,
                 supervisor_pid = supervisor.Id,
                 job_directory = jobDirectory
             };
@@ -117,11 +125,20 @@ namespace RvtMcp.Server
         internal static object Get(string jobId)
         {
             var directory = RequireJobDirectory(jobId);
+            return GetFromDirectory(jobId, directory);
+        }
+
+        internal static object GetFromDirectory(string jobId, string directory)
+        {
             var definition = ReadJson<FileJobDefinition>(Path.Combine(directory, "job.json"));
             var control = ReadJson<FileJobControl>(Path.Combine(directory, "control.json"));
             var workers = Directory.GetFiles(Path.Combine(directory, "workers"), "*.json")
                 .Select(path => TryReadJObject(path)).Where(value => value != null).ToArray();
             var supervisor = TryReadJObject(Path.Combine(directory, "supervisor.json"));
+            var watchdogs = ReadJsonObjects(Path.Combine(directory, "watchdogs"))
+                .OrderBy(value => value.Value<DateTime?>("resolved_utc").HasValue ? 1 : 0)
+                .ThenByDescending(value => value.Value<DateTime?>("warning_utc") ?? DateTime.MinValue)
+                .ToArray();
             var counts = new Dictionary<string, int>();
             foreach (var state in new[] { "pending", "running", "completed", "failed", "skipped" })
                 counts[state] = Directory.GetFiles(Path.Combine(directory, state), "*.json").Length;
@@ -141,6 +158,14 @@ namespace RvtMcp.Server
                 target_version = definition.TargetVersion,
                 desired_workers = control.DesiredWorkers,
                 worker_start_delay_ms = definition.WorkerStartDelayMs,
+                inactivity_timeout_seconds = definition.InactivityTimeoutSeconds,
+                watchdog_policy = new
+                {
+                    inactivity_timeout_seconds = definition.InactivityTimeoutSeconds,
+                    decision_grace_seconds = FileJobWatchdogPolicy.DecisionGraceSeconds,
+                    max_extension_seconds = FileJobWatchdogPolicy.MaxExtensionSeconds
+                },
+                watchdog_warnings = watchdogs,
                 cancel_requested = control.CancelRequested,
                 counts,
                 progress_percent = total == 0 ? 100 : (int)Math.Round(finished * 100d / total),
@@ -178,6 +203,102 @@ namespace RvtMcp.Server
             return new { job_id = jobId, cancel_requested = true, force };
         }
 
+        internal static object ExtendWatchdog(
+            string jobId,
+            string warningId,
+            int extensionSeconds,
+            string reason)
+        {
+            var directory = RequireJobDirectory(jobId);
+            return ExtendWatchdogInDirectory(
+                directory, jobId, warningId, extensionSeconds, reason, DateTime.UtcNow);
+        }
+
+        internal static object ExtendWatchdogInDirectory(
+            string directory,
+            string jobId,
+            string warningId,
+            int extensionSeconds,
+            string reason,
+            DateTime requestedUtc)
+        {
+            var control = ReadJson<FileJobControl>(Path.Combine(directory, "control.json"));
+            if (control.CancelRequested)
+                throw new InvalidOperationException("The job is already cancelling.");
+            if (!Directory.Exists(Path.Combine(directory, "running")) ||
+                Directory.GetFiles(Path.Combine(directory, "running"), "*.json").Length == 0)
+                throw new InvalidOperationException("The job has no running file attempt.");
+            return RequestWatchdogExtension(
+                directory, jobId, warningId, extensionSeconds, reason, requestedUtc);
+        }
+
+        internal static object RequestWatchdogExtension(
+            string jobDirectory,
+            string jobId,
+            string warningId,
+            int extensionSeconds,
+            string reason,
+            DateTime requestedUtc)
+        {
+            FileJobWatchdogPolicy.ValidateExtension(extensionSeconds);
+            if (string.IsNullOrWhiteSpace(reason))
+                throw new ArgumentException("reason must be a non-empty string.", nameof(reason));
+            reason = reason.Trim();
+            if (reason.Length > 500)
+                throw new ArgumentOutOfRangeException(nameof(reason), "reason must not exceed 500 characters.");
+            if (!Guid.TryParseExact(warningId, "N", out _))
+                throw new ArgumentException("Invalid warning_id.", nameof(warningId));
+
+            var warningPath = Path.Combine(jobDirectory, "watchdogs", warningId + ".json");
+            if (!File.Exists(warningPath))
+                throw new FileNotFoundException("Watchdog warning was not found.", warningPath);
+            var warning = ReadJson<FileJobWatchdogWarning>(warningPath);
+            if (warning.ResolvedUtc.HasValue ||
+                string.Equals(warning.State, "expired", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The watchdog warning is no longer active.");
+            if (requestedUtc >= warning.HardDeadlineUtc)
+                throw new InvalidOperationException("The watchdog hard deadline has already elapsed.");
+
+            var requestedDeadline = FileJobWatchdogPolicy.ExtendedHardDeadline(
+                warning.WarningUtc, extensionSeconds);
+            if (requestedDeadline <= warning.HardDeadlineUtc)
+                throw new ArgumentOutOfRangeException(
+                    nameof(extensionSeconds),
+                    "extension_seconds must move the current hard deadline later.");
+
+            var request = new FileJobWatchdogExtensionRequest
+            {
+                JobId = jobId,
+                WarningId = warningId,
+                ExtensionSeconds = extensionSeconds,
+                Reason = reason,
+                RequestedUtc = requestedUtc
+            };
+            var requestPath = Path.Combine(jobDirectory, "watchdog-requests", warningId + ".json");
+            if (File.Exists(requestPath))
+                return ExistingExtensionResult(requestPath, request, requestedDeadline);
+
+            try
+            {
+                WriteJsonNewAtomic(requestPath, request);
+            }
+            catch (IOException) when (File.Exists(requestPath))
+            {
+                return ExistingExtensionResult(requestPath, request, requestedDeadline);
+            }
+
+            return new
+            {
+                job_id = jobId,
+                warning_id = warningId,
+                state = "extension_requested",
+                extension_seconds = extensionSeconds,
+                requested_hard_deadline_utc = requestedDeadline,
+                reason,
+                idempotent = false
+            };
+        }
+
         internal static T ReadJson<T>(string path) =>
             JsonConvert.DeserializeObject<T>(File.ReadAllText(path));
 
@@ -190,6 +311,19 @@ namespace RvtMcp.Server
                 File.Replace(temporary, path, null);
             else
                 File.Move(temporary, path);
+        }
+
+        internal static void WriteJsonNewAtomic(string path, object value)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(temporary, JsonConvert.SerializeObject(value, Formatting.Indented));
+            try { File.Move(temporary, path); }
+            catch
+            {
+                try { File.Delete(temporary); } catch { }
+                throw;
+            }
         }
 
         internal static List<FileJobStep> ParseSteps(string stepsJson)
@@ -308,6 +442,41 @@ namespace RvtMcp.Server
         {
             try { return JObject.Parse(File.ReadAllText(path)); }
             catch { return null; }
+        }
+
+        private static JObject[] ReadJsonObjects(string directory)
+        {
+            if (!Directory.Exists(directory))
+                return Array.Empty<JObject>();
+            return Directory.GetFiles(directory, "*.json")
+                .OrderBy(path => path)
+                .Select(TryReadJObject)
+                .Where(value => value != null)
+                .ToArray();
+        }
+
+        private static object ExistingExtensionResult(
+            string requestPath,
+            FileJobWatchdogExtensionRequest requested,
+            DateTime requestedDeadline)
+        {
+            var existing = ReadJson<FileJobWatchdogExtensionRequest>(requestPath);
+            if (existing.ExtensionSeconds != requested.ExtensionSeconds ||
+                !string.Equals(existing.Reason, requested.Reason, StringComparison.Ordinal) ||
+                !string.Equals(existing.JobId, requested.JobId, StringComparison.Ordinal) ||
+                !string.Equals(existing.WarningId, requested.WarningId, StringComparison.Ordinal))
+                throw new InvalidOperationException("This warning already has a different extension request.");
+
+            return new
+            {
+                job_id = requested.JobId,
+                warning_id = requested.WarningId,
+                state = "extension_requested",
+                extension_seconds = requested.ExtensionSeconds,
+                requested_hard_deadline_utc = requestedDeadline,
+                reason = requested.Reason,
+                idempotent = true
+            };
         }
     }
 }

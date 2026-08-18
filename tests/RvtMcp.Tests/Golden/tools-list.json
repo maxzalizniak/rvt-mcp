@@ -1,6 +1,6 @@
 {
   "generated_by": "ToolsListSnapshotTests",
-  "tool_count": 241,
+  "tool_count": 242,
   "tools": [
     {
       "name": "revit_acquire_coordinates_from_link",
@@ -3009,6 +3009,37 @@
       }
     },
     {
+      "name": "revit_extend_file_job_watchdog",
+      "description_hash": "sha256:c113b0f3e8b93b6ba3ea32dbff2e3de4b61e89b11917b07feb335ac626d0bf55",
+      "inputSchema": {
+        "properties": {
+          "extension_seconds": {
+            "description": "",
+            "type": "Int32"
+          },
+          "job_id": {
+            "description": "",
+            "type": "String"
+          },
+          "reason": {
+            "description": "",
+            "type": "String"
+          },
+          "warning_id": {
+            "description": "",
+            "type": "String"
+          }
+        },
+        "required": [
+          "job_id",
+          "warning_id",
+          "extension_seconds",
+          "reason"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "revit_find_elements_in_volume",
       "description_hash": "sha256:56d2414020ad29e6e97926681f7e88112ca2c5d5693a7d40f5a9f96b9293e564",
       "inputSchema": {
@@ -3387,7 +3418,7 @@
     },
     {
       "name": "revit_get_file_job",
-      "description_hash": "sha256:b26ba16119826cb7e02a2a4e11951aa33d6a65dead184b5b13426eca50fd7a4c",
+      "description_hash": "sha256:755b3a7cb753667a2e780273ed641bcb918608a667c4257226c8b266e3ecc6aa",
       "inputSchema": {
         "properties": {
           "job_id": {
@@ -5893,12 +5924,16 @@
     },
     {
       "name": "revit_start_file_batch",
-      "description_hash": "sha256:d7f3dfd848c01ccfab225abe5c90d92d6b8028dc3c4bc8d416682d70015d5110",
+      "description_hash": "sha256:93e91b78712f1aa13f7a498fe2b3b40c0d18c610c8fc9b245fd7eb55f5e8be42",
       "inputSchema": {
         "properties": {
           "audit_on_open": {
             "description": "",
             "type": "Boolean"
+          },
+          "inactivity_timeout_seconds": {
+            "description": "",
+            "type": "Int32"
           },
           "inputs": {
             "description": "",
@@ -5942,12 +5977,16 @@
     },
     {
       "name": "revit_start_file_job",
-      "description_hash": "sha256:287f8d4ef7ebec2d3e94e7bcfa63f822b566ec69766b06c417c677eba8b69c02",
+      "description_hash": "sha256:22dc1df55894e1e7a630833ed89955d70093ccee0c82dd5a70fb4d3419b4bc99",
       "inputSchema": {
         "properties": {
           "audit_on_open": {
             "description": "",
             "type": "Boolean"
+          },
+          "inactivity_timeout_seconds": {
+            "description": "",
+            "type": "Int32"
           },
           "open_mode": {
             "description": "",

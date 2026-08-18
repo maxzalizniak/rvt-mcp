@@ -170,10 +170,11 @@ namespace RvtMcp.Tests
                 "revit_list_documents", "revit_activate_document", "revit_create_project",
                 "revit_open_document", "revit_save_document", "revit_close_document",
                 "revit_start_file_job", "revit_start_file_batch", "revit_get_file_job",
-                "revit_set_file_job_workers", "revit_cancel_file_job"
+                "revit_set_file_job_workers", "revit_extend_file_job_watchdog",
+                "revit_cancel_file_job"
             };
             foreach (var name in expected) Assert.Contains($"\"name\": \"{name}\"", captured);
-            Assert.Contains("\"tool_count\": 11", captured);
+            Assert.Contains("\"tool_count\": 12", captured);
         }
 
         [Fact]
@@ -196,6 +197,7 @@ namespace RvtMcp.Tests
         [InlineData("CreateProject")]
         [InlineData("SaveDocument")]
         [InlineData("CloseDocument")]
+        [InlineData("ExtendFileJobWatchdog")]
         public void File_replacing_or_closing_document_tools_are_destructive(string methodName)
         {
             var method = typeof(RvtMcp.Server.DocumentWriteTools).GetMethod(methodName)!;

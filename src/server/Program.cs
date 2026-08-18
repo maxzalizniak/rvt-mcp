@@ -711,7 +711,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
             catch (Exception ex) { return $"Error: {ex.Message}"; }
         }
 
-        [McpServerTool(Name = "revit_get_file_job", ReadOnly = true, Idempotent = true), System.ComponentModel.Description("Return durable status, workers, progress, results, failures, and log directory for one autonomous Revit file job or batch.")]
+        [McpServerTool(Name = "revit_get_file_job", ReadOnly = true, Idempotent = true), System.ComponentModel.Description("Return durable status, workers, progress, watchdog policy/warnings, results, failures, and log directory for one autonomous Revit file job or batch. Show FILE_JOB_INACTIVITY_WARNING promptly so the user can decide whether to extend that exact attempt.")]
         public static string GetFileJob(string job_id)
         {
             try { return JsonConvert.SerializeObject(FileJobManager.Get(job_id), Formatting.Indented); }
@@ -722,7 +722,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
     [McpServerToolType, Toolset("documents")]
     public class DocumentWriteTools
     {
-        [McpServerTool(Name = "revit_start_file_job", Destructive = true), System.ComponentModel.Description("Start one isolated full-cycle Revit file job and return immediately with job_id. steps is an array of existing MCP tool calls. The worker opens, executes, optionally saves, closes, and exits.")]
+        [McpServerTool(Name = "revit_start_file_job", Destructive = true), System.ComponentModel.Description("Start one isolated full-cycle Revit file job and return immediately with job_id. steps is an array of existing MCP tool calls. inactivity_timeout_seconds defaults to 60 and controls the soft warning threshold; the worker opens, executes, optionally saves, closes, and exits.")]
         public static string StartFileJob(
             string path,
             string target_version,
@@ -730,6 +730,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
             string open_mode = "auto",
             string save_mode = "none",
             bool audit_on_open = false,
+            int inactivity_timeout_seconds = FileJobWatchdogPolicy.DefaultInactivityTimeoutSeconds,
             string output_directory = "")
         {
             try
@@ -737,18 +738,19 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                 var config = ServerState.Config ?? new RvtMcpConfig();
                 return JsonConvert.SerializeObject(FileJobManager.Start(
                     new[] { path }, target_version, System.Text.Json.JsonSerializer.Serialize(steps ?? Array.Empty<JsonElement>()), 1, open_mode, save_mode,
-                    audit_on_open, output_directory, 0, config.BatchMaxWorkersOrDefault), Formatting.Indented);
+                    audit_on_open, output_directory, 0, inactivity_timeout_seconds, config.BatchMaxWorkersOrDefault), Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
         }
 
-        [McpServerTool(Name = "revit_start_file_batch", Destructive = true), System.ComponentModel.Description("Start an autonomous batch over .rvt files or folders with a fixed explicit worker pool. Returns immediately with job_id; each isolated Revit worker claims files from one durable queue. Worker starts, including replacements, are staggered by worker_start_delay_ms.")]
+        [McpServerTool(Name = "revit_start_file_batch", Destructive = true), System.ComponentModel.Description("Start an autonomous batch over .rvt files or folders with a fixed explicit worker pool. Returns immediately with job_id; each isolated Revit worker claims files from one durable queue. Worker starts, including replacements, are staggered by worker_start_delay_ms. inactivity_timeout_seconds defaults to the 60-second soft warning threshold.")]
         public static string StartFileBatch(
             string[] inputs,
             string target_version,
             JsonElement[] steps = null,
             int worker_count = 1,
             int worker_start_delay_ms = FileJobManager.DefaultWorkerStartDelayMs,
+            int inactivity_timeout_seconds = FileJobWatchdogPolicy.DefaultInactivityTimeoutSeconds,
             string open_mode = "auto",
             string save_mode = "none",
             bool audit_on_open = false,
@@ -759,7 +761,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                 var config = ServerState.Config ?? new RvtMcpConfig();
                 return JsonConvert.SerializeObject(FileJobManager.Start(
                     inputs, target_version, System.Text.Json.JsonSerializer.Serialize(steps ?? Array.Empty<JsonElement>()), worker_count, open_mode, save_mode,
-                    audit_on_open, output_directory, worker_start_delay_ms, config.BatchMaxWorkersOrDefault), Formatting.Indented);
+                    audit_on_open, output_directory, worker_start_delay_ms, inactivity_timeout_seconds, config.BatchMaxWorkersOrDefault), Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
         }
@@ -772,6 +774,22 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                 var config = ServerState.Config ?? new RvtMcpConfig();
                 return JsonConvert.SerializeObject(
                     FileJobManager.SetWorkers(job_id, worker_count, config.BatchMaxWorkersOrDefault),
+                    Formatting.Indented);
+            }
+            catch (Exception ex) { return $"Error: {ex.Message}"; }
+        }
+
+        [McpServerTool(Name = "revit_extend_file_job_watchdog", Destructive = true), System.ComponentModel.Description("Request one bounded extension for an active FILE_JOB_INACTIVITY_WARNING. Use the warning_id returned by revit_get_file_job, provide 61-1800 extension_seconds from warning time, and record a concise reason. Poll revit_get_file_job until extension_status is accepted or rejected. The extension applies only to that worker/file attempt and never carries into replacements or later warnings.")]
+        public static string ExtendFileJobWatchdog(
+            string job_id,
+            string warning_id,
+            int extension_seconds,
+            string reason)
+        {
+            try
+            {
+                return JsonConvert.SerializeObject(
+                    FileJobManager.ExtendWatchdog(job_id, warning_id, extension_seconds, reason),
                     Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }

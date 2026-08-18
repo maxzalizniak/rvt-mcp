@@ -15,6 +15,7 @@ namespace RvtMcp.Plugin.Batch
         public DateTime CreatedUtc { get; set; }
         public int InitialWorkerCount { get; set; } = 1;
         public int WorkerStartDelayMs { get; set; } = 10000;
+        public int InactivityTimeoutSeconds { get; set; } = 60;
         public List<FileJobStep> Steps { get; set; } = new List<FileJobStep>();
     }
 

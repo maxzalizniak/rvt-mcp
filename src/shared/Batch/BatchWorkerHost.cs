@@ -479,6 +479,7 @@ namespace RvtMcp.Plugin.Batch
                 worker_id = _workerId,
                 pid = Process.GetCurrentProcess().Id,
                 state,
+                item_id = _currentResult?.ItemId,
                 current_file = path,
                 updated_utc = DateTime.UtcNow,
                 progress

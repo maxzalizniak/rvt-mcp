@@ -35,10 +35,12 @@ namespace RvtMcp.Server
                     FileJobManager.WriteJsonAtomic(supervisorStatePath, launchState);
                 if (ReapExitedWorkers(jobDirectory, workers, stopping, productiveWorkers, windowMonitors, launchState))
                     FileJobManager.WriteJsonAtomic(supervisorStatePath, launchState);
-                InspectWorkerLiveness(jobDirectory, workers, windowMonitors);
+                ProcessWatchdogRequests(jobDirectory, control, DateTime.UtcNow);
+                InspectWorkerLiveness(jobDirectory, workers, windowMonitors, definition);
 
                 if (control.ForceCancel)
                 {
+                    ResolveAllActiveWatchdogs(jobDirectory, "force_cancelled", DateTime.UtcNow);
                     foreach (var process in workers.Values)
                         TryKill(process);
                     MovePendingToSkipped(jobDirectory, "FORCE_CANCELLED");
@@ -159,6 +161,7 @@ namespace RvtMcp.Server
                 var stoppedBySupervisor = stopping.Contains(pair.Key);
                 var claimedWork = productiveWorkers.Contains(pair.Key);
                 var exitCode = pair.Value.ExitCode;
+                ResolveActiveWatchdogsForWorker(jobDirectory, pair.Key, "worker_exited", DateTime.UtcNow);
                 MarkStrandedItemsFailed(jobDirectory, pair.Key, pair.Value.Id, exitCode);
                 FileJobManager.WriteJsonAtomic(Path.Combine(jobDirectory, "workers", pair.Key + ".json"), new
                 {
@@ -216,7 +219,8 @@ namespace RvtMcp.Server
         private static void InspectWorkerLiveness(
             string jobDirectory,
             Dictionary<string, Process> workers,
-            Dictionary<string, WorkerWindowMonitor> monitors)
+            Dictionary<string, WorkerWindowMonitor> monitors,
+            FileJobDefinition definition)
         {
             foreach (var pair in workers.Where(pair => !pair.Value.HasExited).ToList())
             {
@@ -235,10 +239,49 @@ namespace RvtMcp.Server
                     var status = JObject.Parse(File.ReadAllText(statusPath));
                     var currentFile = status.Value<string>("current_file");
                     var updated = status.Value<DateTime?>("updated_utc");
-                    if (!string.IsNullOrWhiteSpace(currentFile) && updated.HasValue &&
-                        DateTime.UtcNow - updated.Value.ToUniversalTime() > TimeSpan.FromSeconds(60))
+                    var itemId = status.Value<string>("item_id") ?? FindRunningItemId(jobDirectory, pair.Key);
+                    var phase = status.Value<string>("state");
+                    var now = DateTime.UtcNow;
+                    var warning = FindActiveWatchdog(jobDirectory, pair.Key);
+
+                    if (warning != null &&
+                        (string.IsNullOrWhiteSpace(currentFile) || !updated.HasValue ||
+                         FileJobWatchdogPolicy.HasActivityResumed(
+                             warning, pair.Key, itemId, updated.Value.ToUniversalTime())))
                     {
-                        File.WriteAllText(Path.Combine(jobDirectory, "workers", pair.Key + ".watchdog"), "60-second sliding inactivity watchdog expired.");
+                        ResolveWarning(jobDirectory, warning, "activity_resumed", now);
+                        warning = null;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(currentFile) || !updated.HasValue || string.IsNullOrWhiteSpace(itemId))
+                        continue;
+
+                    if (warning == null && FileJobWatchdogPolicy.ShouldWarn(
+                        now,
+                        updated.Value.ToUniversalTime(),
+                        definition.InactivityTimeoutSeconds))
+                    {
+                        warning = CreateWarning(
+                            jobDirectory,
+                            pair.Key,
+                            pair.Value.Id,
+                            itemId,
+                            currentFile,
+                            phase,
+                            updated.Value.ToUniversalTime(),
+                            now,
+                            definition.InactivityTimeoutSeconds);
+                    }
+
+                    if (warning != null && FileJobWatchdogPolicy.HasExpired(now, warning.HardDeadlineUtc))
+                    {
+                        warning.State = "expired";
+                        warning.Resolution = "hard_deadline_expired";
+                        warning.ResolvedUtc = now;
+                        WriteWarning(jobDirectory, warning);
+                        File.WriteAllText(
+                            Path.Combine(jobDirectory, "workers", pair.Key + ".watchdog"),
+                            $"Inactivity watchdog hard deadline expired for warning {warning.WarningId} at {warning.HardDeadlineUtc:O}.");
                         TryKill(pair.Value);
                     }
                 }
@@ -266,6 +309,7 @@ namespace RvtMcp.Server
                         Path = item.Path,
                         OutputPath = item.OutputPath,
                         State = "failed",
+                        Reason = File.Exists(watchdogMarker) ? "INACTIVITY_WATCHDOG_EXPIRED" : null,
                         Error = workerError,
                         WorkerId = workerId,
                         WorkerPid = pid,
@@ -277,6 +321,167 @@ namespace RvtMcp.Server
                 catch { }
             }
         }
+
+        internal static void ProcessWatchdogRequests(
+            string jobDirectory,
+            FileJobControl control,
+            DateTime nowUtc)
+        {
+            var requestDirectory = Path.Combine(jobDirectory, "watchdog-requests");
+            if (!Directory.Exists(requestDirectory))
+                return;
+
+            foreach (var requestPath in Directory.GetFiles(requestDirectory, "*.json"))
+            {
+                try
+                {
+                    var request = FileJobManager.ReadJson<FileJobWatchdogExtensionRequest>(requestPath);
+                    var warningPath = Path.Combine(jobDirectory, "watchdogs", request.WarningId + ".json");
+                    if (!File.Exists(warningPath))
+                        continue;
+                    var warning = FileJobManager.ReadJson<FileJobWatchdogWarning>(warningPath);
+                    if (control.CancelRequested &&
+                        string.Equals(warning.ExtensionStatus, "accepted", StringComparison.OrdinalIgnoreCase) &&
+                        !warning.ResolvedUtc.HasValue)
+                    {
+                        warning.State = "warning";
+                        warning.HardDeadlineUtc = warning.DefaultHardDeadlineUtc;
+                        warning.ExtensionStatus = "invalidated";
+                        warning.ExtensionError = "job_cancelling";
+                        WriteWarning(jobDirectory, warning);
+                        continue;
+                    }
+                    if (!string.IsNullOrWhiteSpace(warning.ExtensionStatus))
+                        continue;
+
+                    warning.ExtensionRequestedUtc = request.RequestedUtc;
+                    warning.ExtensionSeconds = request.ExtensionSeconds;
+                    warning.ExtensionReason = request.Reason;
+                    var requestedDeadline = FileJobWatchdogPolicy.ExtendedHardDeadline(
+                        warning.WarningUtc, request.ExtensionSeconds);
+                    var rejection = FileJobWatchdogPolicy.ExtensionRejection(
+                        warning, request, control.CancelRequested, nowUtc, requestedDeadline);
+
+                    if (rejection == null)
+                    {
+                        warning.State = "extended";
+                        warning.HardDeadlineUtc = requestedDeadline;
+                        warning.ExtensionStatus = "accepted";
+                    }
+                    else
+                    {
+                        warning.ExtensionStatus = "rejected";
+                        warning.ExtensionError = rejection;
+                    }
+                    WriteWarning(jobDirectory, warning);
+                }
+                catch { }
+            }
+        }
+
+        private static FileJobWatchdogWarning CreateWarning(
+            string jobDirectory,
+            string workerId,
+            int workerPid,
+            string itemId,
+            string path,
+            string phase,
+            DateTime lastActivityUtc,
+            DateTime warningUtc,
+            int inactivityTimeoutSeconds)
+        {
+            var warning = new FileJobWatchdogWarning
+            {
+                WarningId = Guid.NewGuid().ToString("N"),
+                WorkerId = workerId,
+                WorkerPid = workerPid,
+                ItemId = itemId,
+                Path = path,
+                Phase = phase,
+                LastActivityUtc = lastActivityUtc,
+                WarningUtc = warningUtc,
+                InactivityTimeoutSeconds = inactivityTimeoutSeconds,
+                DefaultHardDeadlineUtc = FileJobWatchdogPolicy.DefaultHardDeadline(warningUtc),
+                MaxHardDeadlineUtc = FileJobWatchdogPolicy.MaxHardDeadline(warningUtc),
+                HardDeadlineUtc = FileJobWatchdogPolicy.DefaultHardDeadline(warningUtc)
+            };
+            WriteWarning(jobDirectory, warning);
+            return warning;
+        }
+
+        private static FileJobWatchdogWarning FindActiveWatchdog(string jobDirectory, string workerId)
+        {
+            var directory = Path.Combine(jobDirectory, "watchdogs");
+            if (!Directory.Exists(directory))
+                return null;
+            return Directory.GetFiles(directory, "*.json")
+                .Select(path =>
+                {
+                    try { return FileJobManager.ReadJson<FileJobWatchdogWarning>(path); }
+                    catch { return null; }
+                })
+                .Where(warning => warning != null &&
+                                  !warning.ResolvedUtc.HasValue &&
+                                  !string.Equals(warning.State, "expired", StringComparison.OrdinalIgnoreCase) &&
+                                  string.Equals(warning.WorkerId, workerId, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(warning => warning.WarningUtc)
+                .FirstOrDefault();
+        }
+
+        private static string FindRunningItemId(string jobDirectory, string workerId)
+        {
+            var path = Directory.GetFiles(Path.Combine(jobDirectory, "running"), "*." + workerId + ".json")
+                .FirstOrDefault();
+            if (path == null)
+                return null;
+            try { return FileJobManager.ReadJson<FileJobItem>(path).ItemId; }
+            catch { return null; }
+        }
+
+        private static void ResolveActiveWatchdogsForWorker(
+            string jobDirectory,
+            string workerId,
+            string resolution,
+            DateTime nowUtc)
+        {
+            var warning = FindActiveWatchdog(jobDirectory, workerId);
+            if (warning != null)
+                ResolveWarning(jobDirectory, warning, resolution, nowUtc);
+        }
+
+        private static void ResolveAllActiveWatchdogs(string jobDirectory, string resolution, DateTime nowUtc)
+        {
+            var directory = Path.Combine(jobDirectory, "watchdogs");
+            if (!Directory.Exists(directory))
+                return;
+            foreach (var path in Directory.GetFiles(directory, "*.json"))
+            {
+                try
+                {
+                    var warning = FileJobManager.ReadJson<FileJobWatchdogWarning>(path);
+                    if (!warning.ResolvedUtc.HasValue &&
+                        !string.Equals(warning.State, "expired", StringComparison.OrdinalIgnoreCase))
+                        ResolveWarning(jobDirectory, warning, resolution, nowUtc);
+                }
+                catch { }
+            }
+        }
+
+        private static void ResolveWarning(
+            string jobDirectory,
+            FileJobWatchdogWarning warning,
+            string resolution,
+            DateTime nowUtc)
+        {
+            warning.State = "resolved";
+            warning.Resolution = resolution;
+            warning.ResolvedUtc = nowUtc;
+            WriteWarning(jobDirectory, warning);
+        }
+
+        private static void WriteWarning(string jobDirectory, FileJobWatchdogWarning warning) =>
+            FileJobManager.WriteJsonAtomic(
+                Path.Combine(jobDirectory, "watchdogs", warning.WarningId + ".json"), warning);
 
         private static void RequestStop(string jobDirectory, string workerId, HashSet<string> stopping)
         {

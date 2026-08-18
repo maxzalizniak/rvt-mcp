@@ -71,10 +71,34 @@ models are controlled skips in v1. Every saved result is re-read through
 BasicFileInfo, checked for non-zero size and timestamp, and reports any newly
 created numbered backup.
 
-The 60-second limit is inactivity, not total duration. Every Revit
-ProgressChanged event refreshes it, so a long upgrade may run indefinitely
-while Revit keeps reporting progress. Heartbeat persistence is throttled to
-one write per second so high-frequency progress events do not slow Revit.
+`inactivity_timeout_seconds` is the soft inactivity threshold for a job. It
+defaults to 60 seconds, accepts 30 through 300, is stored in `job.json`, and is
+reported by `revit_get_file_job`. Legacy job definitions without the field use
+60 seconds.
+
+Every Revit `ProgressChanged` event refreshes activity, so a long upgrade may
+run indefinitely while Revit keeps reporting progress. Heartbeat persistence
+is throttled to one write per second so high-frequency events do not slow
+Revit.
+
+When the soft threshold is reached, the supervisor writes a durable
+`FILE_JOB_INACTIVITY_WARNING` for the exact worker and file attempt instead of
+killing Revit immediately. `revit_get_file_job` returns the warning ID, last
+activity, phase, default hard deadline, and maximum hard deadline. Without an
+extension, a fixed 60-second decision grace applies and the worker is then
+terminated by the existing PID-scoped watchdog behavior.
+
+To keep a legitimate silent upgrade/regeneration/save alive, call
+`revit_extend_file_job_watchdog` with `job_id`, the active `warning_id`, an
+`extension_seconds` value from 61 through 1800, and a concise non-empty
+`reason`. The value is an absolute number of seconds after `warning_utc`, not
+an additive renewal. Each warning accepts one extension; an identical retry is
+idempotent and a different second request is rejected. New activity,
+cancellation, worker exit, replacement, item change, or terminal job state
+invalidates the warning. The extension never carries into another file or a
+later inactivity warning. The update tool durably queues the request; poll
+`revit_get_file_job` until that warning reports `extension_status=accepted` or
+`rejected` before assuming the deadline changed.
 
 The batch failure processor follows RBP semantics: warnings are deleted;
 errors prefer UnlockConstraints, DetachElements, then SkipElements; when none
