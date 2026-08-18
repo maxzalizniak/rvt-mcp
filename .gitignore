@@ -23,6 +23,16 @@ dist/
 # Temp
 __temp_research/
 tests/server-staging/
+/.tmp-*/
+
+# Fork-only ZBT development workspace. Track curated docs and reusable tools;
+# keep models, runs, logs, publish output, and scratch data local by default.
+/.zbt-dev/*
+!/.zbt-dev/README.md
+!/.zbt-dev/docs/
+!/.zbt-dev/docs/**
+!/.zbt-dev/tools/
+!/.zbt-dev/tools/**
 
 # Private — internal research, checklists, TODOs, journal, reference repos.
 # Never goes public. Single catch-all. See .private/README.md for index.
