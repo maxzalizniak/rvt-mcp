@@ -4,6 +4,7 @@ using ModelContextProtocol.Client;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using RvtMcp.TestHarness.Core;
+using RvtMcp.Shared.Security;
 
 return await HarnessCli.RunAsync(args);
 
@@ -233,14 +234,36 @@ internal static class HarnessCli
         if (scenarios.Length > 1) return Fail(UsageError, "SCENARIO_SELECTION_AMBIGUOUS", scenarios.Select(item => item.Id).ToArray());
         var revitYear = options.OptionalInt("revit");
         var server = options.Required("server");
-        await using var client = await McpHarnessToolClient.StartAsync(server, paths.RepositoryRoot);
-        var selectedTarget = await client.SelectTargetAsync(revitYear, options.Optional("target"));
-        var rerun = $".zbt-dev/tools/Invoke-RvtMcpTestHarness.ps1 run --scenario {scenarios[0].Id}" +
-                    (revitYear.HasValue ? $" --revit {revitYear.Value}" : string.Empty) +
-                    $" --server \"{Path.GetFullPath(server)}\"";
-        var result = await new ScenarioRunner(paths).RunAsync(scenarios[0], revitYear, client, rerun, targetId: selectedTarget);
-        if (!result.Success) return Fail(RuntimeError, result.ErrorCode ?? "SCENARIO_FAILED", result);
-        return Ok(result);
+        var scenario = scenarios[0];
+        var runId = ScenarioRunner.CreateRunId(scenario.Id);
+        var owner = SessionOwnerIdentity.Resolve();
+        TestSessionLease? lease = null;
+        TestSessionInfo? session = null;
+        if (scenario.Profile != "contract")
+        {
+            if (!revitYear.HasValue) throw new InvalidOperationException("REVIT_YEAR_REQUIRED");
+            if (!owner.IsAvailable) throw new InvalidOperationException("TEST_SESSION_OWNER_REQUIRED");
+            lease = TestSessionLease.Acquire(owner.OwnerId, revitYear.Value, runId);
+        }
+        try
+        {
+            await using var client = await McpHarnessToolClient.StartAsync(server, paths.RepositoryRoot, owner.OwnerId);
+            if (scenario.Profile != "contract")
+                session = await new TestSessionCoordinator().EnsureAsync(
+                    revitYear!.Value, client, options.Optional("target"));
+            var rerun = $".zbt-dev/tools/Invoke-RvtMcpTestHarness.ps1 run --scenario {scenarios[0].Id}" +
+                        (revitYear.HasValue ? $" --revit {revitYear.Value}" : string.Empty) +
+                        $" --server \"{Path.GetFullPath(server)}\"";
+            var result = await new ScenarioRunner(paths).RunAsync(
+                scenario, revitYear, client, rerun, targetId: session?.TargetId,
+                session: session, sessionLease: lease?.Info, runId: runId);
+            if (!result.Success) return Fail(RuntimeError, result.ErrorCode ?? "SCENARIO_FAILED", result);
+            return Ok(result);
+        }
+        finally
+        {
+            lease?.Dispose();
+        }
     }
 
     private static int Report(HarnessPaths paths, CliOptions options)
@@ -332,7 +355,7 @@ internal sealed class McpHarnessToolClient : IHarnessToolClient
 
     private McpHarnessToolClient(McpClient client) => _client = client;
 
-    public static async Task<McpHarnessToolClient> StartAsync(string serverPath, string workingDirectory)
+    public static async Task<McpHarnessToolClient> StartAsync(string serverPath, string workingDirectory, string? ownerId = null)
     {
         var fullPath = Path.GetFullPath(serverPath);
         if (!File.Exists(fullPath)) throw new FileNotFoundException("MCP_SERVER_NOT_FOUND", fullPath);
@@ -346,7 +369,8 @@ internal sealed class McpHarnessToolClient : IHarnessToolClient
             EnvironmentVariables = new Dictionary<string, string?>
             {
                 ["BIMWRIGHT_TOOLSETS"] = "all",
-                ["BIMWRIGHT_ENABLE_ADAPTIVE_BAKE"] = "false"
+                ["BIMWRIGHT_ENABLE_ADAPTIVE_BAKE"] = "false",
+                ["RVT_MCP_SESSION_OWNER_ID"] = ownerId
             }
         });
         return new McpHarnessToolClient(await McpClient.CreateAsync(transport));
@@ -368,36 +392,6 @@ internal sealed class McpHarnessToolClient : IHarnessToolClient
                 Annotations = protocol["annotations"] as JObject
             };
         }).ToArray();
-    }
-
-    public async Task<string?> SelectTargetAsync(int? revitYear, string? explicitTarget)
-    {
-        if (!revitYear.HasValue && string.IsNullOrWhiteSpace(explicitTarget)) return null;
-        var available = await CallAsync("revit_list_available_targets", new JObject(), CancellationToken.None);
-        if (available?.Value<bool?>("is_error") == true)
-            throw new InvalidOperationException("REVIT_TARGET_DISCOVERY_FAILED");
-        var targets = available?.SelectToken("$.data.targets") as JArray ?? new JArray();
-        var matches = targets.OfType<JObject>()
-            .Where(target => string.IsNullOrWhiteSpace(explicitTarget)
-                ? target.Value<string>("year") == revitYear?.ToString()
-                : target.Value<string>("target_id") == explicitTarget)
-            .ToArray();
-        if (matches.Length == 0) throw new InvalidOperationException("REVIT_TARGET_NOT_FOUND");
-        if (matches.Length > 1) throw new InvalidOperationException("REVIT_TARGET_AMBIGUOUS: pass --target <target_id>");
-        var selected = matches[0];
-        if (revitYear.HasValue && selected.Value<string>("year") != revitYear.Value.ToString())
-            throw new InvalidOperationException("REVIT_TARGET_YEAR_MISMATCH");
-        var targetId = selected.Value<string>("target_id") ?? throw new InvalidOperationException("REVIT_TARGET_ID_MISSING");
-        var switched = await CallAsync(
-            "revit_switch_target",
-            new JObject { ["target_id"] = targetId, ["verify"] = false },
-            CancellationToken.None);
-        if (switched?.Value<bool?>("is_error") == true || switched?.SelectToken("$.data.ok")?.Value<bool?>() != true)
-            throw new InvalidOperationException("REVIT_TARGET_SWITCH_FAILED");
-        var handshake = await CallAsync("revit_list_documents", new JObject(), CancellationToken.None);
-        if (handshake?.Value<bool?>("is_error") == true)
-            throw new InvalidOperationException("REVIT_TARGET_UNAVAILABLE");
-        return targetId;
     }
 
     public async Task<JToken?> CallAsync(string tool, JObject arguments, CancellationToken cancellationToken)

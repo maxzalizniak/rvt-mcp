@@ -17,6 +17,7 @@ namespace RvtMcp.Plugin
         /// </summary>
         public static string RevitVersion { get; set; }
         public static string SessionRole { get; set; } = "interactive";
+        public static string SessionOwnerId { get; set; }
         public static string TargetId { get; private set; }
 
         public static void GenerateAndPersist(int port)
@@ -99,20 +100,26 @@ namespace RvtMcp.Plugin
         {
             TargetId = year + ":" + pid;
             var role = NormalizeRole(SessionRole);
-            var json = BuildDiscoveryJson(year, transport, port, pipeName, _token, pid, TargetId, role);
+            var ownerId = role == "test" ? NormalizeOwnerId(SessionOwnerId) : null;
+            var json = BuildDiscoveryJson(year, transport, port, pipeName, _token, pid, TargetId, role, ownerId, DateTime.UtcNow);
             WriteDiscoveryFile(InstanceDiscoveryFileName(year, pid), json);
             // Keep the legacy alias for old clients. Instance-aware clients de-duplicate it by target_id.
             WriteDiscoveryFile(DiscoveryFileName(year), json);
         }
 
-        private static string BuildDiscoveryJson(string year, string transport, int? port, string pipeName, string authToken, int pid, string targetId, string role)
+        private static string BuildDiscoveryJson(string year, string transport, int? port, string pipeName, string authToken, int pid, string targetId, string role, string ownerId, DateTime startedUtc)
         {
             var sb = new System.Text.StringBuilder();
             sb.Append("{\n");
-            sb.Append("  \"schema_version\": 3,\n");
+            sb.Append("  \"schema_version\": 4,\n");
             sb.Append("  \"target_id\": \"").Append(JsonEscape(targetId)).Append("\",\n");
             sb.Append("  \"revit_year\": ").Append(year).Append(",\n");
             sb.Append("  \"role\": \"").Append(JsonEscape(role)).Append("\",\n");
+            if (ownerId != null)
+                sb.Append("  \"owner_id\": \"").Append(JsonEscape(ownerId)).Append("\",\n");
+            else
+                sb.Append("  \"owner_id\": null,\n");
+            sb.Append("  \"started_utc\": \"").Append(startedUtc.ToString("o")).Append("\",\n");
             sb.Append("  \"transport\": \"").Append(transport).Append("\",\n");
             if (port.HasValue)
                 sb.Append("  \"port\": ").Append(port.Value).Append(",\n");
@@ -131,6 +138,11 @@ namespace RvtMcp.Plugin
         private static string NormalizeRole(string role)
         {
             return string.Equals(role, "test", StringComparison.OrdinalIgnoreCase) ? "test" : "interactive";
+        }
+
+        private static string NormalizeOwnerId(string ownerId)
+        {
+            return string.IsNullOrWhiteSpace(ownerId) ? null : ownerId.Trim().ToLowerInvariant();
         }
 
         private static void DeleteIfOwned(string path, int pid)

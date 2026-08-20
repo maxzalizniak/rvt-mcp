@@ -2646,7 +2646,7 @@
     },
     {
       "name": "revit_ensure_session",
-      "description_hash": "sha256:93743013d72e042b917867c7714e89483808a334dc05c8639094e402836ad58e",
+      "description_hash": "sha256:616208b956871772f49324b37c23bc4f93822fcc689101f06bbfb8c880bb1228",
       "inputSchema": {
         "properties": {
           "reuse_existing": {
@@ -4015,7 +4015,7 @@
     },
     {
       "name": "revit_list_available_targets",
-      "description_hash": "sha256:e237387339247225a0ca43880da1cfbee500b9fd38495bbd07c635caae66de54",
+      "description_hash": "sha256:e3d08fd2d98035f629a9b26082017538d4a67273bc65f9a19f39e5a337ff5a36",
       "inputSchema": {
         "properties": {},
         "required": [],

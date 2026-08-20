@@ -29,16 +29,25 @@ public sealed class ScenarioRunner
                ?? throw new InvalidOperationException($"SCENARIO_INVALID:{scenarioId}");
     }
 
+    public static string CreateRunId(string scenarioId, DateTimeOffset? started = null)
+    {
+        var value = started ?? DateTimeOffset.UtcNow;
+        return $"{value:yyyyMMdd-HHmmssfff}-{Safe(scenarioId)}";
+    }
+
     public async Task<RunResult> RunAsync(
         ScenarioDefinition scenario,
         int? revitYear,
         IHarnessToolClient client,
         string? rerunCommand = null,
         CancellationToken cancellationToken = default,
-        string? targetId = null)
+        string? targetId = null,
+        TestSessionInfo? session = null,
+        SessionLeaseInfo? sessionLease = null,
+        string? runId = null)
     {
         var started = DateTimeOffset.UtcNow;
-        var runId = $"{started:yyyyMMdd-HHmmssfff}-{Safe(scenario.Id)}";
+        runId ??= CreateRunId(scenario.Id, started);
         var runDirectory = Path.Combine(_paths.RunRoot, runId);
         Directory.CreateDirectory(Path.Combine(runDirectory, "evidence"));
         var result = new RunResult
@@ -48,6 +57,8 @@ public sealed class ScenarioRunner
             Profile = scenario.Profile,
             RevitYear = revitYear,
             TargetId = targetId,
+            Session = session,
+            SessionLease = sessionLease,
             StartedUtc = started,
             RerunCommand = rerunCommand ?? BuildRerunCommand(scenario, revitYear)
         };
@@ -89,6 +100,16 @@ public sealed class ScenarioRunner
                     variables["work_file"] = workCopy.Path;
                     context["variables"] = JObject.FromObject(variables);
                     await Task.CompletedTask;
+                });
+            }
+
+            if (scenario.Profile != "contract")
+            {
+                await StageAsync(result, "dirty_state_preflight", async () =>
+                {
+                    result.DirtyState = await CheckDirtyStateAsync(result, client, cancellationToken);
+                    if (!result.DirtyState.Clean)
+                        throw new InvalidOperationException("TEST_SESSION_DIRTY");
                 });
             }
 
@@ -138,7 +159,7 @@ public sealed class ScenarioRunner
         {
             try
             {
-                await CleanupTestCopyAsync(scenario, result, client, cancellationToken);
+                await CleanupTestCopyAsync(scenario, result, workCopy?.Path, client, cancellationToken);
             }
             catch (Exception cleanupException)
             {
@@ -157,43 +178,104 @@ public sealed class ScenarioRunner
     private static async Task CleanupTestCopyAsync(
         ScenarioDefinition scenario,
         RunResult result,
+        string? workFile,
         IHarnessToolClient client,
         CancellationToken cancellationToken)
     {
-        if (scenario.Profile == "review" || scenario.ResetPolicy == "keep_open") return;
-        var successfulOpens = result.Calls.Count(call =>
-            call.Tool == "revit_open_document" && !call.IsError &&
-            call.Result?.SelectToken("$.data.document.path") != null);
-        var successfulCloses = result.Calls.Count(call => call.Tool == "revit_close_document" && !call.IsError);
-        if (successfulOpens <= successfulCloses) return;
-        if (result.Calls.Any(call => call.Tool == "revit_close_document" && call.IsError))
-        {
-            result.Warnings.Add("Cleanup не повторював close_document після timeout/error: результат попереднього close невідомий.");
-            return;
-        }
+        if (scenario.Profile == "contract" || scenario.Profile == "review" ||
+            scenario.ResetPolicy == "keep_open" || string.IsNullOrWhiteSpace(workFile)) return;
 
         await StageAsync(result, "cleanup", async () =>
         {
-            var started = DateTimeOffset.UtcNow;
-            var stopwatch = Stopwatch.StartNew();
-            var value = await client.CallAsync(
-                "revit_close_document",
-                new JObject { ["save"] = false, ["discard_changes"] = true },
-                cancellationToken);
-            stopwatch.Stop();
-            var cleanup = new CallResult
-            {
-                Id = "harness_cleanup",
-                Tool = "revit_close_document",
-                Params = new JObject { ["save"] = false, ["discard_changes"] = true },
-                StartedUtc = started,
-                DurationMs = stopwatch.ElapsedMilliseconds,
-                IsError = LooksLikeError(value),
-                Result = value
-            };
-            result.Calls.Add(cleanup);
-            if (cleanup.IsError) throw new InvalidOperationException("HARNESS_CLEANUP_FAILED");
+            var before = await InvokeRecordedAsync(
+                "harness_cleanup_list_before", "revit_list_documents", new JObject(), result, client, cancellationToken);
+            var documents = Documents(before.Result);
+            var workDocument = documents.OfType<JObject>().FirstOrDefault(document =>
+                PathsEqual(document.Value<string>("path"), workFile));
+            if (workDocument == null) return;
+
+            var activate = await InvokeRecordedAsync(
+                "harness_cleanup_activate", "revit_activate_document",
+                new JObject { ["path"] = workFile }, result, client, cancellationToken);
+            if (activate.IsError) throw new InvalidOperationException("HARNESS_CLEANUP_ACTIVATE_FAILED");
+
+            var close = await InvokeRecordedAsync(
+                "harness_cleanup_close", "revit_close_document",
+                new JObject { ["save"] = false, ["discard_changes"] = true }, result, client, cancellationToken);
+            if (close.IsError) throw new InvalidOperationException("HARNESS_CLEANUP_FAILED");
+
+            var after = await InvokeRecordedAsync(
+                "harness_cleanup_list_after", "revit_list_documents", new JObject(), result, client, cancellationToken);
+            if (Documents(after.Result).OfType<JObject>().Any(document => PathsEqual(document.Value<string>("path"), workFile)))
+                throw new InvalidOperationException("HARNESS_CLEANUP_VERIFICATION_FAILED");
         });
+    }
+
+    private static async Task<DirtyStateResult> CheckDirtyStateAsync(
+        RunResult result,
+        IHarnessToolClient client,
+        CancellationToken cancellationToken)
+    {
+        var call = await InvokeRecordedAsync(
+            "harness_dirty_state", "revit_list_documents", new JObject(), result, client, cancellationToken);
+        if (call.IsError) throw new InvalidOperationException("DIRTY_STATE_CHECK_FAILED");
+        var documents = Documents(call.Result);
+        return new DirtyStateResult
+        {
+            Checked = true,
+            Clean = documents.Count == 0,
+            Documents = (JArray)documents.DeepClone()
+        };
+    }
+
+    private static async Task<CallResult> InvokeRecordedAsync(
+        string id,
+        string tool,
+        JObject parameters,
+        RunResult result,
+        IHarnessToolClient client,
+        CancellationToken cancellationToken)
+    {
+        var started = DateTimeOffset.UtcNow;
+        var stopwatch = Stopwatch.StartNew();
+        JToken? value;
+        var threw = false;
+        try { value = await client.CallAsync(tool, parameters, cancellationToken); }
+        catch (Exception exception)
+        {
+            value = new JObject { ["error"] = exception.Message };
+            threw = true;
+        }
+        stopwatch.Stop();
+        var call = new CallResult
+        {
+            Id = id,
+            Tool = tool,
+            Params = parameters,
+            StartedUtc = started,
+            DurationMs = stopwatch.ElapsedMilliseconds,
+            IsError = threw || LooksLikeError(value),
+            Result = value
+        };
+        result.Calls.Add(call);
+        return call;
+    }
+
+    private static JArray Documents(JToken? result)
+    {
+        return result?.SelectToken("$.data.data.documents") as JArray
+               ?? result?.SelectToken("$.data.documents") as JArray
+               ?? new JArray();
+    }
+
+    private static bool PathsEqual(string? first, string? second)
+    {
+        if (string.IsNullOrWhiteSpace(first) || string.IsNullOrWhiteSpace(second)) return false;
+        try
+        {
+            return string.Equals(Path.GetFullPath(first), Path.GetFullPath(second), StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
     }
 
     private static async Task ExecuteCalls(
@@ -468,7 +550,12 @@ public sealed class ScenarioRunner
 
     private static bool LooksLikeError(JToken? value)
     {
-        if (value is JObject obj && (obj.Value<bool?>("isError") == true || obj.Value<bool?>("is_error") == true)) return true;
+        if (value is JObject obj)
+        {
+            if (obj.Value<bool?>("isError") == true || obj.Value<bool?>("is_error") == true) return true;
+            if (obj.SelectToken("$.data.success")?.Value<bool?>() == false) return true;
+            if (obj.SelectToken("$.data.ok")?.Value<bool?>() == false) return true;
+        }
         var text = value?.Type == JTokenType.String ? value.Value<string>() : null;
         return text?.StartsWith("Error:", StringComparison.OrdinalIgnoreCase) == true;
     }

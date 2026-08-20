@@ -2461,19 +2461,23 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
         }
 
         [McpServerTool(Name = "revit_ensure_session", Destructive = false), System.ComponentModel.Description(
-            "Ensure an interactive or test Revit session exists without Computer Use. Reuses one matching target when reuse_existing=true; otherwise starts Revit.exe and waits for the signed rvt-mcp add-in discovery handshake. Returns exact target_id.")]
+            "Ensure an interactive or task-owned test Revit session exists without Computer Use. Test sessions are reused only when Revit year and owner fingerprint match the current caller. Otherwise starts Revit.exe and waits for the signed rvt-mcp add-in discovery handshake. Returns exact target_id and reuse state.")]
         public static async Task<string> EnsureSession(string version, string role = "interactive", bool reuse_existing = true)
         {
             try
             {
-                var target = await SessionManager.EnsureSessionAsync(
+                var ensured = await SessionManager.EnsureSessionAsync(
                     version?.Trim(), role, reuse_existing, TimeSpan.FromMinutes(3));
+                var target = ensured.Target;
                 return JsonConvert.SerializeObject(new
                 {
                     ready = true,
                     target_id = target.TargetId,
                     year = target.Year,
                     role = target.Role,
+                    ownership = SessionOwnership.Classify(target),
+                    reused = ensured.Reused,
+                    started = ensured.Started,
                     pid = target.Pid,
                     transport = target.Transport
                 }, Formatting.Indented);
@@ -2490,6 +2494,14 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                 var target = AuthToken.FindByTargetId(target_id);
                 if (target == null)
                     return JsonConvert.SerializeObject(new { success = false, error = "Unknown or stopped target_id." });
+                var ownershipError = SessionOwnership.AccessError(target);
+                if (ownershipError != null)
+                    return JsonConvert.SerializeObject(new
+                    {
+                        success = false,
+                        error_code = ownershipError.Split(':')[0],
+                        error = ownershipError
+                    });
                 ToolGateway.Reconnect(target.TargetId);
                 var result = await ToolGateway.SendToRevit(
                     "stop_session", new { save_modified }, 30, preserveErrorEnvelope: true);
@@ -2518,7 +2530,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
             "List every Revit instance currently running with the rvt-mcp plugin loaded. " +
             "Reads instance-aware discovery files under %LOCALAPPDATA%\\RvtMcp\\. " +
             "Use this BEFORE revit_switch_target and pass target_id when more than one Revit of the same year exists. " +
-            "Returns target_id, year, role, transport, pid and connection state. " +
+            "Returns target_id, year, role, ownership, transport, pid and connection state. Foreign task-owned test targets are visible for diagnostics but cannot be selected. " +
             "If count == 0, no Revit is running or no plugin is loaded — instruct the user to start Revit and enable the rvt-mcp plugin.")]
         public static string ListAvailableTargets()
         {
@@ -2532,6 +2544,8 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                     target_id = d.TargetId,
                     year = d.Year,
                     role = d.Role,
+                    ownership = SessionOwnership.Classify(d),
+                    started_utc = d.StartedUtc,
                     transport = d.Transport,
                     port = d.Transport == "tcp" ? (int?)d.Port : null,
                     pipe_name = d.Transport == "pipe" ? d.PipeName : null,
@@ -2565,6 +2579,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                     pinned_target = AuthToken.Target ?? "auto",
                     currently_connected_target_id = ToolGateway.CurrentTargetId,
                     currently_connected_year = ToolGateway.CurrentRevitVersion,
+                    currently_connected_ownership = SessionOwnership.Classify(AuthToken.FindByTargetId(ToolGateway.CurrentTargetId)),
                     discovery_dir = AuthToken.DiscoveryDir(),
                     note = AuthToken.Target == null
                         ? "Auto-detect mode: next reconnect picks the first alive Revit (pipe 2027>2026>2025, then tcp 2024>2023>2022)."
@@ -2613,7 +2628,20 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
 
                     if (Array.IndexOf(AuthToken.AllVersions, trimmed) >= 0)
                     {
-                        var matches = AuthToken.ListAvailable().Where(d => d.Year == trimmed).ToArray();
+                        var allMatches = AuthToken.ListAvailable().Where(d => d.Year == trimmed).ToArray();
+                        var inaccessible = allMatches.FirstOrDefault(d => !SessionOwnership.CanAccess(d));
+                        var matches = allMatches.Where(SessionOwnership.CanAccess).ToArray();
+                        if (matches.Length == 0 && inaccessible != null)
+                        {
+                            var accessError = SessionOwnership.AccessError(inaccessible);
+                            return JsonConvert.SerializeObject(new
+                            {
+                                ok = false,
+                                error_code = accessError.Split(':')[0],
+                                error = accessError,
+                                recommended_next_tool = "revit_ensure_session"
+                            });
+                        }
                         if (matches.Length > 1)
                         {
                             return JsonConvert.SerializeObject(new
@@ -2624,18 +2652,35 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                                 recommended_next_tool = "revit_list_available_targets"
                             });
                         }
+                        if (matches.Length == 1) newTarget = matches[0].TargetId;
+                        if (allMatches.Length == 0) newTarget = trimmed;
                     }
-                    else if (!AuthToken.IsValidTargetSelector(trimmed))
+                    else
                     {
-                        return JsonConvert.SerializeObject(new
+                        var exact = AuthToken.FindByTargetId(trimmed);
+                        if (exact == null)
                         {
-                            ok = false,
-                            error = "Invalid target selector '" + selector + "'. Pass target_id from revit_list_available_targets, a unique year, or 'auto'.",
-                            allowed_versions = AuthToken.AllVersions,
-                            recommended_next_tool = "revit_list_available_targets"
-                        });
+                            return JsonConvert.SerializeObject(new
+                            {
+                                ok = false,
+                                error = "Invalid target selector '" + selector + "'. Pass target_id from revit_list_available_targets, a unique year, or 'auto'.",
+                                allowed_versions = AuthToken.AllVersions,
+                                recommended_next_tool = "revit_list_available_targets"
+                            });
+                        }
+                        var accessError = SessionOwnership.AccessError(exact);
+                        if (accessError != null)
+                        {
+                            return JsonConvert.SerializeObject(new
+                            {
+                                ok = false,
+                                error_code = accessError.Split(':')[0],
+                                error = accessError,
+                                recommended_next_tool = "revit_ensure_session"
+                            });
+                        }
+                        newTarget = exact.TargetId;
                     }
-                    newTarget = trimmed;
                 }
 
                 ToolGateway.Reconnect(newTarget);

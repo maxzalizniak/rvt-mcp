@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_utc": "2026-08-19T12:17:57.2117793+00:00",
+  "generated_utc": "2026-08-20T16:39:37.2885363+00:00",
   "source_tool_count": 242,
   "source_wrapper_count": 245,
   "gated_tools": [
@@ -2145,8 +2145,8 @@
       "title": null,
       "description": "Start one isolated full-cycle Revit file job and return immediately with job_id. version_policy defaults to same_or_older, so target-version files still execute every step; use upgrade_only only for an explicit upgrader. Local workshared files use verified-backup SaveAsCentral semantics, and their version upgrades require allow_version_upgrade=true.",
       "toolset": "documents",
-      "profile": "upgrade",
-      "fixture": "legacy-upgrade-project",
+      "profile": "smoke",
+      "fixture": "minimal-project",
       "review_status": "pending",
       "decision": null,
       "test_status": "ready",
@@ -8656,7 +8656,7 @@
     {
       "tool": "revit_ensure_session",
       "title": null,
-      "description": "Ensure an interactive or test Revit session exists without Computer Use. Reuses one matching target when reuse_existing=true; otherwise starts Revit.exe and waits for the signed rvt-mcp add-in discovery handshake. Returns exact target_id.",
+      "description": "Ensure an interactive or task-owned test Revit session exists without Computer Use. Test sessions are reused only when Revit year and owner fingerprint match the current caller. Otherwise starts Revit.exe and waits for the signed rvt-mcp add-in discovery handshake. Returns exact target_id and reuse state.",
       "toolset": "meta",
       "profile": "smoke",
       "fixture": "minimal-project",
@@ -8806,7 +8806,7 @@
     {
       "tool": "revit_list_available_targets",
       "title": null,
-      "description": "List every Revit instance currently running with the rvt-mcp plugin loaded. Reads instance-aware discovery files under %LOCALAPPDATA%\\RvtMcp\\. Use this BEFORE revit_switch_target and pass target_id when more than one Revit of the same year exists. Returns target_id, year, role, transport, pid and connection state. If count == 0, no Revit is running or no plugin is loaded — instruct the user to start Revit and enable the rvt-mcp plugin.",
+      "description": "List every Revit instance currently running with the rvt-mcp plugin loaded. Reads instance-aware discovery files under %LOCALAPPDATA%\\RvtMcp\\. Use this BEFORE revit_switch_target and pass target_id when more than one Revit of the same year exists. Returns target_id, year, role, ownership, transport, pid and connection state. Foreign task-owned test targets are visible for diagnostics but cannot be selected. If count == 0, no Revit is running or no plugin is loaded — instruct the user to start Revit and enable the rvt-mcp plugin.",
       "toolset": "meta",
       "profile": "smoke",
       "fixture": "minimal-project",

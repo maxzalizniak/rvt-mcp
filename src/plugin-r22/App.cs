@@ -37,6 +37,7 @@ namespace RvtMcp.Plugin
         {
             AuthToken.RevitVersion = "2022";
             AuthToken.SessionRole = Environment.GetEnvironmentVariable("RVT_MCP_SESSION_ROLE") ?? "interactive";
+            AuthToken.SessionOwnerId = Environment.GetEnvironmentVariable("RVT_MCP_SESSION_OWNER_ID");
             Instance = this;
 
             DebugLog("OnStartup: BEGIN");

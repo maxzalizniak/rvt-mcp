@@ -328,6 +328,15 @@ public sealed class RunResult
     [JsonProperty("target_id")]
     public string? TargetId { get; set; }
 
+    [JsonProperty("session")]
+    public TestSessionInfo? Session { get; set; }
+
+    [JsonProperty("session_lease")]
+    public SessionLeaseInfo? SessionLease { get; set; }
+
+    [JsonProperty("dirty_state")]
+    public DirtyStateResult? DirtyState { get; set; }
+
     [JsonProperty("fixture_hash")]
     public string? FixtureHash { get; set; }
 
@@ -372,6 +381,66 @@ public sealed class RunResult
 
     [JsonProperty("dialogs")]
     public List<string> Dialogs { get; set; } = new();
+}
+
+public sealed class TestSessionInfo
+{
+    [JsonProperty("target_id")]
+    public string TargetId { get; set; } = string.Empty;
+
+    [JsonProperty("pid")]
+    public int Pid { get; set; }
+
+    [JsonProperty("year")]
+    public int RevitYear { get; set; }
+
+    [JsonProperty("role")]
+    public string Role { get; set; } = "test";
+
+    [JsonProperty("ownership")]
+    public string Ownership { get; set; } = "self";
+
+    [JsonProperty("reused")]
+    public bool Reused { get; set; }
+
+    [JsonProperty("started_by_harness")]
+    public bool StartedByHarness { get; set; }
+
+    [JsonProperty("handshake_verified")]
+    public bool HandshakeVerified { get; set; }
+}
+
+public sealed class SessionLeaseInfo
+{
+    [JsonProperty("owner_id")]
+    public string OwnerId { get; set; } = string.Empty;
+
+    [JsonProperty("revit_year")]
+    public int RevitYear { get; set; }
+
+    [JsonProperty("run_id")]
+    public string RunId { get; set; } = string.Empty;
+
+    [JsonProperty("holder_pid")]
+    public int HolderPid { get; set; }
+
+    [JsonProperty("lock_file")]
+    public string LockFile { get; set; } = string.Empty;
+
+    [JsonProperty("acquired_utc")]
+    public DateTimeOffset AcquiredUtc { get; set; }
+}
+
+public sealed class DirtyStateResult
+{
+    [JsonProperty("checked")]
+    public bool Checked { get; set; }
+
+    [JsonProperty("clean")]
+    public bool Clean { get; set; }
+
+    [JsonProperty("documents")]
+    public JArray Documents { get; set; } = new();
 }
 
 public sealed class CallResult

@@ -9,12 +9,122 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using RvtMcp.Plugin.Batch;
 using RvtMcp.TestHarness.Core;
+using RvtMcp.Shared.Security;
 using Xunit;
 
 namespace RvtMcp.Tests;
 
 public sealed class TestHarnessTests
 {
+    [Fact]
+    public void Session_owner_identity_uses_stable_precedence_and_fingerprint()
+    {
+        var values = new Dictionary<string, string?>
+        {
+            ["RVT_MCP_SESSION_OWNER"] = null,
+            ["CODEX_THREAD_ID"] = "thread-a",
+            ["CODEX_SESSION_ID"] = "session-b"
+        };
+        var owner = SessionOwnerIdentity.Resolve(name => values.TryGetValue(name, out var value) ? value : null);
+        Assert.True(owner.IsAvailable);
+        Assert.Equal("CODEX_THREAD_ID", owner.Source);
+        Assert.Equal(SessionOwnerIdentity.Fingerprint("thread-a"), owner.OwnerId);
+        Assert.DoesNotContain("thread-a", owner.OwnerId);
+
+        values["RVT_MCP_SESSION_OWNER_ID"] = owner.OwnerId.ToUpperInvariant();
+        var direct = SessionOwnerIdentity.Resolve(name => values.TryGetValue(name, out var value) ? value : null);
+        Assert.Equal(owner.OwnerId, direct.OwnerId);
+        Assert.Equal("RVT_MCP_SESSION_OWNER_ID", direct.Source);
+    }
+
+    [Fact]
+    public void Session_owner_identity_is_unavailable_without_supported_context()
+    {
+        var owner = SessionOwnerIdentity.Resolve(_ => null);
+        Assert.False(owner.IsAvailable);
+        Assert.Null(owner.OwnerId);
+    }
+
+    [Fact]
+    public void Discovery_v3_is_unowned_and_v4_reads_owner_metadata()
+    {
+        using var temp = new TemporaryDirectory();
+        var pid = System.Diagnostics.Process.GetCurrentProcess().Id;
+        var v3Path = Path.Combine(temp.Path, "v3.json");
+        File.WriteAllText(v3Path, $@"{{""schema_version"":3,""target_id"":""2025:{pid}"",""revit_year"":2025,""role"":""test"",""transport"":""pipe"",""pipe_name"":""pipe-v3"",""auth_token"":""token"",""pid"":{pid}}}");
+        Assert.True(RvtMcp.Server.AuthToken.TryParseDiscovery(v3Path, out var v3));
+        Assert.Equal(3, v3.SchemaVersion);
+        Assert.Null(v3.OwnerId);
+        Assert.Equal("unowned", RvtMcp.Server.SessionOwnership.Classify(v3, "owner"));
+
+        var v4Path = Path.Combine(temp.Path, "v4.json");
+        File.WriteAllText(v4Path, $@"{{""schema_version"":4,""target_id"":""2025:{pid}"",""revit_year"":2025,""role"":""test"",""owner_id"":""owner"",""started_utc"":""2026-08-20T10:00:00Z"",""transport"":""pipe"",""pipe_name"":""pipe-v4"",""auth_token"":""token"",""pid"":{pid}}}");
+        Assert.True(RvtMcp.Server.AuthToken.TryParseDiscovery(v4Path, out var v4));
+        Assert.Equal("owner", v4.OwnerId);
+        Assert.Equal("self", RvtMcp.Server.SessionOwnership.Classify(v4, "owner"));
+        Assert.Equal("other", RvtMcp.Server.SessionOwnership.Classify(v4, "different"));
+        Assert.StartsWith("TARGET_OWNED_BY_ANOTHER_TASK", RvtMcp.Server.SessionOwnership.AccessError(v4, "different"));
+    }
+
+    [Fact]
+    public void Test_session_lease_is_exclusive_and_released_on_dispose()
+    {
+        using var temp = new TemporaryDirectory();
+        using (var first = TestSessionLease.Acquire("owner", 2025, "run-a", temp.Path))
+        {
+            var conflict = Assert.Throws<InvalidOperationException>(() =>
+                TestSessionLease.Acquire("owner", 2025, "run-b", temp.Path));
+            Assert.StartsWith("TARGET_LEASE_HELD:", conflict.Message);
+            Assert.Contains("run-a", conflict.Message);
+        }
+        using var next = TestSessionLease.Acquire("owner", 2025, "run-c", temp.Path);
+        Assert.Equal("run-c", next.Info.RunId);
+    }
+
+    [Fact]
+    public async Task Test_session_coordinator_reuses_only_owned_test_target()
+    {
+        await using var client = new QueueToolClient(
+            JObject.Parse(@"{""is_error"":false,""data"":{""targets"":[{""target_id"":""2025:10"",""year"":""2025"",""role"":""test"",""ownership"":""other"",""pid"":10},{""target_id"":""2025:11"",""year"":""2025"",""role"":""test"",""ownership"":""self"",""pid"":11}]}}"),
+            JObject.Parse(@"{""is_error"":false,""data"":{""ok"":true}}"),
+            WrappedDocuments());
+
+        var session = await new TestSessionCoordinator().EnsureAsync(2025, client);
+
+        Assert.Equal("2025:11", session.TargetId);
+        Assert.Equal(11, session.Pid);
+        Assert.True(session.Reused);
+        Assert.Equal(new[] { "revit_list_available_targets", "revit_switch_target", "revit_list_documents" },
+            client.Calls.Select(call => call.Tool).ToArray());
+    }
+
+    [Fact]
+    public async Task Test_session_coordinator_starts_owned_target_when_missing()
+    {
+        await using var client = new QueueToolClient(
+            JObject.Parse(@"{""is_error"":false,""data"":{""targets"":[]}}"),
+            JObject.Parse(@"{""is_error"":false,""data"":{""target_id"":""2025:12"",""year"":""2025"",""role"":""test"",""ownership"":""self"",""pid"":12,""reused"":false}}"),
+            JObject.Parse(@"{""is_error"":false,""data"":{""ok"":true}}"),
+            WrappedDocuments());
+
+        var session = await new TestSessionCoordinator().EnsureAsync(2025, client);
+
+        Assert.Equal("2025:12", session.TargetId);
+        Assert.True(session.StartedByHarness);
+        Assert.Equal("revit_ensure_session", client.Calls[1].Tool);
+        Assert.Equal("test", client.Calls[1].Arguments.Value<string>("role"));
+    }
+
+    [Fact]
+    public async Task Test_session_coordinator_rejects_explicit_foreign_target()
+    {
+        await using var client = new QueueToolClient(
+            JObject.Parse(@"{""is_error"":false,""data"":{""targets"":[{""target_id"":""2025:10"",""year"":""2025"",""role"":""test"",""ownership"":""other"",""pid"":10}]}}"));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new TestSessionCoordinator().EnsureAsync(2025, client, "2025:10"));
+        Assert.Equal("TARGET_OWNED_BY_ANOTHER_TASK", error.Message);
+    }
+
     [Fact]
     public void Canonical_hash_ignores_object_property_order()
     {
@@ -262,6 +372,63 @@ public sealed class TestHarnessTests
     }
 
     [Fact]
+    public async Task Scenario_runner_blocks_dirty_runtime_session()
+    {
+        using var temp = new TemporaryDirectory();
+        var scenario = new ScenarioDefinition { Id = "dirty", Tool = "revit_get_current_view_info", Profile = "smoke" };
+        await using var client = new QueueToolClient(WrappedDocuments(new JObject
+        {
+            ["title"] = "Leftover",
+            ["path"] = @"C:\Tests\leftover.rvt",
+            ["is_modified"] = true
+        }));
+
+        var result = await new ScenarioRunner(new HarnessPaths(temp.Path)).RunAsync(scenario, 2025, client);
+
+        Assert.False(result.Success);
+        Assert.Equal("TEST_SESSION_DIRTY", result.ErrorCode);
+        Assert.NotNull(result.DirtyState);
+        Assert.False(result.DirtyState!.Clean);
+    }
+
+    [Fact]
+    public async Task Scenario_runner_cleanup_closes_only_exact_work_copy()
+    {
+        using var temp = new TemporaryDirectory();
+        var paths = new HarnessPaths(temp.Path);
+        var cache = Path.Combine(paths.FixtureRoot, "tiny", "2025", "key");
+        Directory.CreateDirectory(cache);
+        var model = Path.Combine(cache, "tiny.rvt");
+        File.WriteAllText(model, "fixture");
+        var manifest = Manifest("tiny", 2025, CanonicalJson.Sha256File(model), new FileInfo(model).Length);
+        File.WriteAllText(Path.Combine(cache, "manifest.json"), JsonConvert.SerializeObject(manifest));
+        var runId = "fixed-cleanup";
+        var workFile = Path.Combine(paths.RunRoot, runId, "work", "tiny.rvt");
+        var scenario = new ScenarioDefinition
+        {
+            Id = "cleanup",
+            Tool = "revit_get_current_view_info",
+            Profile = "smoke",
+            FixtureId = "tiny",
+            ResetPolicy = "close_discard"
+        };
+        await using var client = new QueueToolClient(
+            WrappedDocuments(),
+            WrappedDocuments(new JObject { ["title"] = "tiny", ["path"] = workFile, ["is_modified"] = true }),
+            JObject.Parse(@"{""is_error"":false,""data"":{""success"":true}}"),
+            JObject.Parse(@"{""is_error"":false,""data"":{""success"":true}}"),
+            WrappedDocuments());
+
+        var result = await new ScenarioRunner(paths).RunAsync(scenario, 2025, client, runId: runId);
+
+        Assert.True(result.Success);
+        var activate = client.Calls.Single(call => call.Tool == "revit_activate_document");
+        Assert.Equal(Path.GetFullPath(workFile), Path.GetFullPath(activate.Arguments.Value<string>("path")!));
+        Assert.Contains(client.Calls, call => call.Tool == "revit_close_document" &&
+            call.Arguments.Value<bool>("discard_changes"));
+    }
+
+    [Fact]
     public void Review_demonstration_requires_matching_successful_run_and_never_records_decision()
     {
         using var temp = new TemporaryDirectory();
@@ -345,6 +512,12 @@ public sealed class TestHarnessTests
         Size = size
     };
 
+    private static JObject WrappedDocuments(params JObject[] documents) => JObject.FromObject(new
+    {
+        is_error = false,
+        data = new { data = new { count = documents.Length, documents } }
+    });
+
     private sealed class TemporaryDirectory : IDisposable
     {
         public TemporaryDirectory()
@@ -365,8 +538,12 @@ public sealed class TestHarnessTests
     {
         private readonly Queue<JToken?> _results;
         public QueueToolClient(params JToken?[] results) => _results = new Queue<JToken?>(results);
-        public Task<JToken?> CallAsync(string tool, JObject arguments, CancellationToken cancellationToken) =>
-            Task.FromResult(_results.Dequeue());
+        public List<(string Tool, JObject Arguments)> Calls { get; } = new();
+        public Task<JToken?> CallAsync(string tool, JObject arguments, CancellationToken cancellationToken)
+        {
+            Calls.Add((tool, (JObject)arguments.DeepClone()));
+            return Task.FromResult(_results.Dequeue());
+        }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

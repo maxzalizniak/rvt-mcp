@@ -52,6 +52,12 @@ public sealed class ReportRenderer
         var runLabel = result.Success ? "PASS" : "FAIL";
         builder.AppendLine($"<h1>{E(result.ScenarioId)}</h1><p class=\"{runCss}\">{runLabel} · {E(result.RunId)} · {E(result.Profile)}</p>");
         builder.AppendLine($"<p>Revit: {E(result.RevitYear)} · Target: <code>{E(result.TargetId)}</code> · Fixture build: {E(result.FixtureRevitBuild)} · Fixture SHA-256: <code>{E(result.FixtureHash)}</code></p>");
+        if (result.Session != null)
+            builder.AppendLine($"<p>Session PID: {result.Session.Pid} · Ownership: {E(result.Session.Ownership)} · Reused: {result.Session.Reused} · Started by harness: {result.Session.StartedByHarness} · Handshake: {result.Session.HandshakeVerified}</p>");
+        if (result.SessionLease != null)
+            builder.AppendLine($"<p>Lease owner: <code>{E(result.SessionLease.OwnerId)}</code> · Holder PID: {result.SessionLease.HolderPid} · Acquired: {E(result.SessionLease.AcquiredUtc)}</p>");
+        if (result.DirtyState != null)
+            builder.AppendLine($"<p>Dirty-state preflight: <strong class=\"{(result.DirtyState.Clean ? "ok" : "bad")}\">{(result.DirtyState.Clean ? "CLEAN" : "DIRTY")}</strong> · Open documents: {result.DirtyState.Documents.Count}</p>");
         builder.AppendLine($"<p>Work copy: <code>{E(result.WorkCopy)}</code></p>");
         if (!string.IsNullOrWhiteSpace(result.RerunCommand)) builder.AppendLine($"<h2>Повторити лише цей сценарій</h2><pre>{E(result.RerunCommand)}</pre>");
         if (!string.IsNullOrWhiteSpace(result.Error)) builder.AppendLine($"<h2>Failure</h2><p><strong>{E(result.ErrorCode)}</strong></p><pre>{E(result.Error)}</pre>");

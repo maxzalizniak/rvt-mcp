@@ -13,9 +13,12 @@ namespace RvtMcp.Server
     /// </summary>
     internal sealed class DiscoveredRevit
     {
+        public int SchemaVersion { get; set; }
         public string TargetId { get; set; }
         public string Year { get; set; }              // "2022".."2027"
         public string Role { get; set; }              // "interactive" | "test"
+        public string OwnerId { get; set; }
+        public DateTime? StartedUtc { get; set; }
         public string Transport { get; set; }         // "tcp" | "pipe"
         public int Port { get; set; }                  // populated when Transport == "tcp"
         public string PipeName { get; set; }           // populated when Transport == "pipe"
@@ -159,6 +162,7 @@ namespace RvtMcp.Server
         {
             var available = ListAvailable()
                 .Where(d => string.Equals(d.Transport, transport, StringComparison.OrdinalIgnoreCase))
+                .Where(SessionOwnership.CanAccess)
                 .ToList();
 
             if (!string.IsNullOrWhiteSpace(Target))
@@ -180,7 +184,7 @@ namespace RvtMcp.Server
             return Array.Empty<DiscoveredRevit>();
         }
 
-        private static bool TryParseDiscovery(string path, out DiscoveredRevit result)
+        internal static bool TryParseDiscovery(string path, out DiscoveredRevit result)
         {
             result = null;
             try
@@ -191,9 +195,12 @@ namespace RvtMcp.Server
 
                 var d = new DiscoveredRevit
                 {
+                    SchemaVersion = obj.Value<int?>("schema_version") ?? 1,
                     TargetId = obj.Value<string>("target_id"),
                     Year      = obj.Value<string>("revit_year"),
                     Role      = obj.Value<string>("role") ?? "interactive",
+                    OwnerId   = obj.Value<string>("owner_id"),
+                    StartedUtc = obj.Value<DateTime?>("started_utc")?.ToUniversalTime(),
                     Transport = (obj.Value<string>("transport") ?? string.Empty).ToLowerInvariant(),
                     Port      = obj.Value<int?>("port") ?? 0,
                     PipeName  = obj.Value<string>("pipe_name"),
