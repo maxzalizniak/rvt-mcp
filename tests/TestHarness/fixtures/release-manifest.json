@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "repository": "maxzalizniak/rvt-mcp",
+  "asset_pattern": "rvt-mcp-fixture-seeds-{version}.zip",
+  "seeds": []
+}

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bimwright.dev/rvt-mcp/test-harness/fixture-recipe.schema.json",
+  "title": "rvt-mcp fixture recipe v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "recipe_version", "kind", "supported_versions", "unit_system", "builder", "expected_inventory", "dependencies"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "recipe_version": { "type": "integer", "minimum": 1 },
+    "kind": { "enum": ["generated", "seeded"] },
+    "supported_versions": { "type": "array", "items": { "type": "integer", "minimum": 2019, "maximum": 2027 }, "uniqueItems": true, "minItems": 1 },
+    "unit_system": { "enum": ["metric", "imperial"] },
+    "builder": { "type": "object" },
+    "expected_inventory": { "type": "object" },
+    "dependencies": { "type": "array", "items": { "type": "string" }, "uniqueItems": true }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "revit-get-current-view-info-no-document-negative",
+  "tool": "revit_get_current_view_info",
+  "title": "Повернути контрольовану помилку без відкритого документа",
+  "profile": "contract",
+  "tags": ["pilot", "negative", "read-only", "no-document"],
+  "supported_revit_versions": [2025, 2026],
+  "fixture_id": null,
+  "observations_before": [],
+  "act": {
+    "id": "current",
+    "tool": "revit_get_current_view_info",
+    "params": {},
+    "expect_error": true
+  },
+  "observations_after": [],
+  "assertions": [
+    { "type": "equal", "actual": "$.calls.current.is_error", "expected": true, "message": "Без документа tool повертає MCP error, а не порожню або неправдиву відповідь." },
+    { "type": "equal", "actual": "$.calls.current.result.data.error_code", "expected": "NO_DOCUMENT_OPEN", "message": "Handler повертає стабільний error_code NO_DOCUMENT_OPEN." },
+    { "type": "equal", "actual": "$.calls.current.result.data.message", "expected": "No document is open.", "message": "Помилка точно пояснює відсутність документа." },
+    { "type": "equal", "actual": "$.calls.current.result.structured_content", "expected": null, "message": "Failure не містить structuredContent, що порушував би success schema." },
+    { "type": "equal", "actual": "$.calls.current.result.content[0].text", "expected": "{\"error_code\":\"NO_DOCUMENT_OPEN\",\"message\":\"No document is open.\"}", "message": "JSON TextContent є machine-readable fallback замість legacy Error: рядка." },
+    { "type": "duration_under", "actual": "$.calls.current.duration_ms", "expected": 5000, "message": "Негативний call вкладається у 5 секунд." }
+  ],
+  "reset_policy": "baseline_restore",
+  "evidence": ["structured_error"],
+  "budgets": { "tool_call_ms": 5000 }
+}

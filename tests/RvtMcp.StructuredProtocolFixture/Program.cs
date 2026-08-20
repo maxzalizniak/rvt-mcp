@@ -8,6 +8,7 @@ using RvtMcp.Server;
 
 var builder = Host.CreateApplicationBuilder();
 builder.Logging.ClearProviders();
+var currentViewCalls = 0;
 builder.Services
     .AddMcpServer(options => options.ServerInfo = new ModelContextProtocol.Protocol.Implementation
     {
@@ -25,7 +26,8 @@ builder.Services
                 Description = "Synthetic structured-result contract fixture.",
                 ReadOnly = true,
                 Idempotent = true
-            })
+            }),
+        CurrentViewTools.CreateTool(() => RunCurrentView(Interlocked.Increment(ref currentViewCalls)))
     });
 
 await builder.Build().RunAsync();
@@ -38,6 +40,12 @@ static Task<ModelContextProtocol.Protocol.CallToolResult> Run(string mode = "suc
             new RevitToolExecutionException("SYNTHETIC_PLUGIN_FAILURE", "Synthetic plugin failure.")),
         _ => Task.FromException<JObject>(new InvalidOperationException("Synthetic tool failure."))
     });
+
+static Task<JObject> RunCurrentView(int call) => call == 1
+    ? Task.FromResult(JObject.Parse(
+        "{\"viewId\":1952,\"viewUniqueId\":\"fixture-view-uid\",\"viewName\":\"Harness Plan\",\"viewType\":\"EngineeringPlan\",\"levelName\":\"Harness Level 0\",\"levelId\":1951,\"scale\":100,\"detailLevel\":\"Coarse\",\"displayStyle\":\"HLR\",\"documentTitle\":\"minimal-project\"}"))
+    : Task.FromException<JObject>(
+        new RevitToolExecutionException("NO_DOCUMENT_OPEN", "No document is open."));
 
 internal sealed record SyntheticResult(
     [property: JsonProperty("value", Required = Required.Always)]

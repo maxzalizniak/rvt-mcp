@@ -12,22 +12,24 @@ namespace RvtMcp.Plugin.Handlers
         {
             var doc = app.ActiveUIDocument?.Document;
             if (doc == null)
-                return CommandResult.Fail("No document is open.");
+                return CommandResult.Fail("No document is open.", GetCurrentViewErrorCodes.NoDocumentOpen);
 
             var view = doc.ActiveView;
             if (view == null)
-                return CommandResult.Fail("No active view.");
+                return CommandResult.Fail("No active view.", GetCurrentViewErrorCodes.NoActiveView);
 
             return CommandResult.Ok(new
             {
                 viewId = RevitCompat.GetId(view.Id),
+                viewUniqueId = view.UniqueId,
                 viewName = view.Name,
                 viewType = view.ViewType.ToString(),
                 levelName = view.GenLevel?.Name,
                 levelId = RevitCompat.GetIdOrNull(view.GenLevel?.Id),
                 scale = view.Scale,
                 detailLevel = view.DetailLevel.ToString(),
-                displayStyle = view.DisplayStyle.ToString()
+                displayStyle = view.DisplayStyle.ToString(),
+                documentTitle = doc.Title
             });
         }
     }

@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bimwright.dev/rvt-mcp/test-harness/scenario.schema.json",
+  "title": "rvt-mcp scenario v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "id", "tool", "title", "profile", "tags",
+    "supported_revit_versions", "observations_before", "act",
+    "observations_after", "assertions", "reset_policy", "evidence", "budgets"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "tool": { "type": "string", "pattern": "^revit_[a-z0-9_]+$" },
+    "title": { "type": "string", "minLength": 1 },
+    "profile": { "enum": ["contract", "smoke", "review", "persistence", "upgrade", "certification"] },
+    "tags": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+    "supported_revit_versions": { "type": "array", "items": { "type": "integer", "minimum": 2019, "maximum": 2027 }, "uniqueItems": true },
+    "fixture_id": { "type": ["string", "null"] },
+    "fixture_source_revit_version": { "type": ["integer", "null"], "minimum": 2019, "maximum": 2027 },
+    "observations_before": { "$ref": "#/$defs/calls" },
+    "act": { "$ref": "#/$defs/call" },
+    "observations_after": { "$ref": "#/$defs/calls" },
+    "assertions": { "type": "array", "items": { "$ref": "#/$defs/assertion" } },
+    "reset_policy": { "enum": ["baseline_restore", "close_discard", "keep_open", "save_evidence"] },
+    "evidence": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+    "budgets": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 } }
+  },
+  "$defs": {
+    "calls": { "type": "array", "items": { "$ref": "#/$defs/call" } },
+    "call": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "tool", "params"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$" },
+        "tool": { "type": "string", "pattern": "^revit_[a-z0-9_]+$" },
+        "params": { "type": "object" },
+        "await_file_job": { "type": "boolean", "default": false },
+        "expect_error": { "type": "boolean", "default": false },
+        "expect_file_job_failure": { "type": "boolean", "default": false },
+        "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 3600000, "default": 120000 },
+        "poll_interval_ms": { "type": "integer", "minimum": 100, "maximum": 30000, "default": 1000 }
+      }
+    },
+    "assertion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["exists", "equal", "count", "delta", "file_exists", "file_version", "duration_under"] },
+        "actual": { "type": "string" },
+        "expected": {},
+        "baseline": { "type": "string" },
+        "message": { "type": "string" }
+      }
+    }
+  }
+}

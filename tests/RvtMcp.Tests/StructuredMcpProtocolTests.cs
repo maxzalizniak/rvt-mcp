@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using Newtonsoft.Json.Linq;
+using RvtMcp.Server;
 using Xunit;
 
 namespace RvtMcp.Tests
@@ -36,6 +37,40 @@ namespace RvtMcp.Tests
             Assert.Equal(new[] { "error_code", "message" }, error.Properties().Select(p => p.Name));
         }
 
+        [Fact]
+        public async Task Current_view_tool_exposes_exact_schema_and_consistent_success_and_failure_results()
+        {
+            await using var client = await StartFixtureAsync();
+            var tool = Assert.Single(await client.ListToolsAsync(), item => item.Name == CurrentViewTools.ToolName);
+
+            Assert.Equal(CurrentViewTools.ToolTitle, tool.ProtocolTool.Title);
+            Assert.Equal(CurrentViewTools.ToolDescription, tool.Description);
+            Assert.True(tool.ProtocolTool.Annotations?.ReadOnlyHint);
+            Assert.True(tool.ProtocolTool.Annotations?.IdempotentHint);
+            Assert.False(tool.ProtocolTool.Annotations?.OpenWorldHint);
+
+            var inputSchema = JObject.Parse(tool.ProtocolTool.InputSchema.GetRawText());
+            Assert.True(JToken.DeepEquals(JObject.Parse("{\"type\":\"object\",\"properties\":{}}"), inputSchema), inputSchema.ToString());
+
+            var outputSchema = JObject.Parse(tool.ProtocolTool.OutputSchema!.Value.GetRawText());
+            Assert.True(JToken.DeepEquals(ExpectedCurrentViewSchema(), outputSchema), outputSchema.ToString());
+
+            var success = await client.CallToolAsync(tool.Name, new Dictionary<string, object?>());
+            Assert.False(success.IsError);
+            Assert.NotNull(success.StructuredContent);
+            AssertJsonEquivalent(Text(success), success.StructuredContent!.Value.GetRawText());
+            Assert.Equal(ExpectedCurrentViewSchema()["properties"]!.Children<JProperty>().Select(p => p.Name),
+                JObject.Parse(Text(success)).Properties().Select(p => p.Name));
+
+            var failure = await client.CallToolAsync(tool.Name, new Dictionary<string, object?>());
+            Assert.True(failure.IsError);
+            Assert.Null(failure.StructuredContent);
+            var error = JObject.Parse(Text(failure));
+            Assert.Equal("NO_DOCUMENT_OPEN", error.Value<string>("error_code"));
+            Assert.Equal("No document is open.", error.Value<string>("message"));
+            Assert.Equal(new[] { "error_code", "message" }, error.Properties().Select(p => p.Name));
+        }
+
         private static async Task<McpClient> StartFixtureAsync()
         {
             var configuration = AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase)
@@ -59,5 +94,19 @@ namespace RvtMcp.Tests
 
         private static void AssertJsonEquivalent(string left, string right) =>
             Assert.True(JToken.DeepEquals(JToken.Parse(left), JToken.Parse(right)), $"{left} != {right}");
+
+        internal static JObject ExpectedCurrentViewSchema() => JObject.Parse(
+            "{\"type\":\"object\",\"properties\":{" +
+            "\"viewId\":{\"type\":\"integer\"}," +
+            "\"viewUniqueId\":{\"type\":\"string\"}," +
+            "\"viewName\":{\"type\":\"string\"}," +
+            "\"viewType\":{\"type\":\"string\"}," +
+            "\"levelName\":{\"type\":[\"string\",\"null\"]}," +
+            "\"levelId\":{\"type\":[\"integer\",\"null\"]}," +
+            "\"scale\":{\"type\":\"integer\"}," +
+            "\"detailLevel\":{\"type\":\"string\"}," +
+            "\"displayStyle\":{\"type\":\"string\"}," +
+            "\"documentTitle\":{\"type\":\"string\"}}," +
+            "\"required\":[\"viewId\",\"viewUniqueId\",\"viewName\",\"viewType\",\"levelName\",\"levelId\",\"scale\",\"detailLevel\",\"displayStyle\",\"documentTitle\"]}");
     }
 }

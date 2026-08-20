@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bimwright.dev/rvt-mcp/test-harness/tool-catalog.schema.json",
+  "title": "rvt-mcp guided tool review catalog v1",
+  "type": "object",
+  "required": ["schema_version", "generated_utc", "source_tool_count", "source_wrapper_count", "gated_tools", "tools"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "generated_utc": { "type": "string", "format": "date-time" },
+    "source_tool_count": { "type": "integer", "minimum": 0 },
+    "source_wrapper_count": { "type": "integer", "minimum": 0 },
+    "gated_tools": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["tool", "toolset", "profile", "review_status", "test_status", "lifecycle", "provenance", "risk", "rubric"],
+        "properties": {
+          "tool": { "type": "string" },
+          "toolset": { "type": "string" },
+          "profile": { "enum": ["contract", "smoke", "review", "persistence", "upgrade", "certification"] },
+          "review_status": { "enum": ["pending", "prepared", "demonstrated", "decided", "verified"] },
+          "decision": { "enum": ["keep", "improve", "merge", "replace", "hide_default", "deprecate", "remove", "defer", null] },
+          "test_status": { "enum": ["missing", "ready", "passed", "failed", "exempt"] },
+          "lifecycle": { "enum": ["legacy_unreviewed", "experimental", "stable", "deprecated"] },
+          "provenance": { "enum": ["upstream", "fork", "modified_in_fork"] },
+          "risk": { "enum": ["read_only", "additive_or_stateful", "destructive", "unknown"] },
+          "rubric": { "type": "object" }
+        }
+      }
+    }
+  }
+}
