@@ -105,11 +105,17 @@ namespace RvtMcp.Plugin.Batch
 
             try
             {
+                BeginStage("validation");
                 var basic = BasicFileInfo.Extract(item.Path);
                 _currentResult.SourceVersion = basic.Format;
                 isWorkshared = basic.IsWorkshared;
                 if (isWorkshared && WorksharedCentralJobPolicy.ShouldReject(_job))
                 {
+                    PassStage("validation");
+                    AddSkippedStage("tool resolution", "workshared model rejected by policy");
+                    AddSkippedStage("compilation", "workshared model rejected by policy");
+                    AddSkippedStage("I/O preflight", "workshared model rejected by policy");
+                    AddSkippedStage("SaveAs canary", "workshared model rejected by policy");
                     Complete(item, runningPath, "skipped", "WORKSHARED_NOT_SUPPORTED", null);
                     return;
                 }
@@ -119,6 +125,7 @@ namespace RvtMcp.Plugin.Batch
                 catch (ArgumentException ex) { throw new BatchWorkerException("UNKNOWN_REVIT_VERSION", ex.Message); }
                 _currentResult.UpgradeRequired = versionDecision.UpgradeRequired;
                 _currentResult.VersionPolicy = versionDecision.EffectivePolicy;
+                PassStage("validation");
                 if (string.Equals(versionDecision.Action, "fail", StringComparison.OrdinalIgnoreCase))
                     throw new BatchWorkerException(
                         versionDecision.Reason,
@@ -128,9 +135,8 @@ namespace RvtMcp.Plugin.Batch
                     Complete(item, runningPath, "skipped", versionDecision.Reason, null);
                     return;
                 }
-                if (isWorkshared)
-                    PrepareWorksharedItem(item, basic, out targetLease, out commitManifest);
 
+                BeginStage("tool resolution");
                 var commands = _job.Steps.Select(step => ResolveCommand(step.Tool)).ToArray();
                 var uiOnly = commands.Any(command =>
                     !(command is IRevitCommandCapabilities capabilities) ||
@@ -138,6 +144,39 @@ namespace RvtMcp.Plugin.Batch
                 if (string.Equals(_job.OpenMode, "background", StringComparison.OrdinalIgnoreCase) && uiOnly)
                     throw new BatchWorkerException("UI_DOCUMENT_REQUIRED", "At least one step requires an active UI document.");
                 useUi = string.Equals(_job.OpenMode, "ui", StringComparison.OrdinalIgnoreCase) || uiOnly;
+                PassStage("tool resolution");
+
+                if (IsFullPreflight())
+                {
+                    BeginStage("compilation");
+                    CompileDynamicSteps();
+                    PassStage("compilation");
+                }
+                else
+                    AddSkippedStage("compilation", "preflight_level=standard");
+
+                if (IsFullPreflight() || isWorkshared)
+                {
+                    BeginStage("I/O preflight");
+                    if (IsFullPreflight())
+                        ValidateFileIo(item);
+                    if (isWorkshared)
+                        PrepareWorksharedItem(item, basic, out targetLease, out commitManifest);
+                    PassStage("I/O preflight");
+                }
+                else
+                    AddSkippedStage("I/O preflight", "preflight_level=standard");
+
+                if (IsFullPreflight())
+                {
+                    BeginStage("SaveAs canary");
+                    RunSaveAsCanary(application);
+                    PassStage("SaveAs canary");
+                }
+                else
+                    AddSkippedStage("SaveAs canary", "preflight_level=standard");
+
+                BeginStage("open/upgrade");
                 if (_job.AuditOnOpen || isWorkshared)
                 {
                     var modelPath = ModelPathUtils.ConvertUserVisiblePathToModelPath(item.Path);
@@ -161,7 +200,9 @@ namespace RvtMcp.Plugin.Batch
                         ? application.OpenAndActivateDocument(item.Path).Document
                         : application.Application.OpenDocumentFile(item.Path);
                 }
+                PassStage("open/upgrade");
                 WriteWorkerState("executing", item.Path);
+                BeginStage("steps");
                 using (RevitCommandContext.UseDocument(document))
                 {
                     for (var index = 0; index < _job.Steps.Count; index++)
@@ -183,8 +224,10 @@ namespace RvtMcp.Plugin.Batch
                             throw new BatchWorkerException(result.ErrorCode ?? "STEP_FAILED", result.Error ?? "File job step failed.");
                     }
                 }
+                PassStage("steps");
 
                 WriteWorkerState("saving", item.Path);
+                BeginStage("save");
                 if (isWorkshared)
                 {
                     UpdateManifest(commitManifest, "steps_succeeded");
@@ -210,6 +253,7 @@ namespace RvtMcp.Plugin.Batch
                     document.Save();
                 else if (string.Equals(_job.SaveMode, "copy", StringComparison.OrdinalIgnoreCase))
                     document.SaveAs(item.OutputPath, new SaveAsOptions { OverwriteExistingFile = true, Compact = true });
+                PassStage("save");
 
                 var resultPath = isWorkshared
                     ? item.Path
@@ -218,6 +262,7 @@ namespace RvtMcp.Plugin.Batch
                     : item.Path;
                 if (useUi)
                 {
+                    BeginStage("close");
                     QueueUiClose(application, item, runningPath, resultPath, backupsBefore,
                         "completed", null, null, isWorkshared, commitManifest, targetLease);
                     targetLease = null;
@@ -225,16 +270,20 @@ namespace RvtMcp.Plugin.Batch
                     return;
                 }
 
+                BeginStage("close");
                 document.Close(false);
                 document = null;
+                PassStage("close");
                 if (isWorkshared)
                     FinalizeWorksharedDirectSave(item, commitManifest);
                 else
                     VerifySavedResultAndBackup(resultPath, backupsBefore);
+                RunReopenVerification(application, resultPath, isWorkshared);
                 Complete(item, runningPath, "completed", null, null);
             }
             catch (BatchWorkerException ex)
             {
+                FailRunningStage(ex.Code, ex.Message);
                 if (useUi && document != null)
                 {
                     QueueUiClose(application, item, runningPath, null, backupsBefore,
@@ -247,6 +296,7 @@ namespace RvtMcp.Plugin.Batch
             }
             catch (Exception ex)
             {
+                FailRunningStage(ex.GetType().Name, ex.Message);
                 if (useUi && document != null)
                 {
                     QueueUiClose(application, item, runningPath, null, backupsBefore,
@@ -336,6 +386,203 @@ namespace RvtMcp.Plugin.Batch
             {
                 acquiredLease?.Dispose();
             }
+        }
+
+        private bool IsFullPreflight() =>
+            string.Equals(_job.PreflightLevel, "full", StringComparison.OrdinalIgnoreCase);
+
+        private void CompileDynamicSteps()
+        {
+            foreach (var step in _job.Steps)
+            {
+                var name = (step.Tool ?? string.Empty).Trim();
+                if (name.StartsWith("revit_", StringComparison.OrdinalIgnoreCase))
+                    name = name.Substring("revit_".Length);
+                if (!string.Equals(name, "send_code_to_revit", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(name, "send_code", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var code = step.Params?.Value<string>("code");
+                var compilation = DynamicScriptCompiler.Compile(code);
+                if (!compilation.Success)
+                    throw new BatchWorkerException("DYNAMIC_CODE_COMPILATION_FAILED", compilation.Error);
+            }
+        }
+
+        private void ValidateFileIo(FileJobItem item)
+        {
+            if (!File.Exists(item.Path))
+                throw new BatchWorkerException("INPUT_NOT_FOUND", "Input file does not exist.");
+            try
+            {
+                using (var source = new FileStream(item.Path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (source.Length <= 0)
+                        throw new BatchWorkerException("INPUT_EMPTY", "Input file is empty.");
+                }
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                throw new BatchWorkerException("INPUT_ACCESS_DENIED", ex.Message);
+            }
+            catch (IOException ex)
+            {
+                throw new BatchWorkerException("INPUT_UNREADABLE", ex.Message);
+            }
+
+            if (!string.Equals(_job.SaveMode, "copy", StringComparison.OrdinalIgnoreCase))
+                return;
+            if (PathsEqual(item.Path, item.OutputPath))
+                throw new BatchWorkerException("OUTPUT_COLLIDES_WITH_INPUT", "Copy output path equals the input path.");
+            var directory = Path.GetDirectoryName(item.OutputPath);
+            if (string.IsNullOrWhiteSpace(directory))
+                throw new BatchWorkerException("INVALID_OUTPUT_PATH", "Output directory is invalid.");
+            Directory.CreateDirectory(directory);
+            var probe = Path.Combine(directory, ".rvt-mcp-write-probe-" + Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                using (var stream = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    stream.WriteByte(0);
+                    stream.Flush(true);
+                }
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                throw new BatchWorkerException("OUTPUT_ACCESS_DENIED", ex.Message);
+            }
+            catch (IOException ex)
+            {
+                throw new BatchWorkerException("OUTPUT_UNWRITABLE", ex.Message);
+            }
+            finally
+            {
+                try { File.Delete(probe); } catch { }
+            }
+
+            var sourceSize = new FileInfo(item.Path).Length;
+            var root = Path.GetPathRoot(Path.GetFullPath(directory));
+            if (!string.IsNullOrWhiteSpace(root))
+            {
+                var available = new DriveInfo(root).AvailableFreeSpace;
+                var required = Math.Max(sourceSize * 2, 100L * 1024 * 1024);
+                if (available < required)
+                    throw new BatchWorkerException("INSUFFICIENT_DISK_SPACE", "Output volume does not have enough free space for a safe copy.");
+            }
+        }
+
+        private void RunSaveAsCanary(UIApplication application)
+        {
+            var directory = Path.Combine(_jobDirectory, "logs", "canary");
+            Directory.CreateDirectory(directory);
+            var path = Path.Combine(directory, _workerId + "-" + Guid.NewGuid().ToString("N") + ".rvt");
+            Document canary = null;
+            try
+            {
+                canary = application.Application.NewProjectDocument(UnitSystem.Metric);
+                canary.SaveAs(path, new SaveAsOptions { OverwriteExistingFile = false, Compact = true });
+                canary.Close(false);
+                canary = null;
+                var info = new FileInfo(path);
+                if (!info.Exists || info.Length <= 0)
+                    throw new BatchWorkerException("SAVEAS_CANARY_FAILED", "Canary SaveAs did not create a valid file.");
+                BasicFileInfo.Extract(path);
+            }
+            catch (BatchWorkerException) { throw; }
+            catch (Exception ex)
+            {
+                throw new BatchWorkerException("SAVEAS_CANARY_FAILED", ex.Message);
+            }
+            finally
+            {
+                if (canary != null)
+                {
+                    try { canary.Close(false); } catch { }
+                }
+                try { File.Delete(path); } catch { }
+            }
+        }
+
+        private void RunReopenVerification(UIApplication application, string resultPath, bool isWorkshared)
+        {
+            if (!IsFullPreflight() || string.Equals(_job.SaveMode, "none", StringComparison.OrdinalIgnoreCase))
+            {
+                AddSkippedStage("reopen verification", IsFullPreflight() ? "save_mode=none" : "preflight_level=standard");
+                return;
+            }
+            if (isWorkshared)
+            {
+                AddSkippedStage("reopen verification", "specialized central verification completed");
+                return;
+            }
+            BeginStage("reopen verification");
+            Document reopened = null;
+            try
+            {
+                reopened = application.Application.OpenDocumentFile(resultPath);
+                if (reopened == null)
+                    throw new BatchWorkerException("REOPEN_VERIFICATION_FAILED", "Revit returned no document when reopening the saved result.");
+                reopened.Close(false);
+                reopened = null;
+                PassStage("reopen verification");
+            }
+            catch (BatchWorkerException) { throw; }
+            catch (Exception ex)
+            {
+                throw new BatchWorkerException("REOPEN_VERIFICATION_FAILED", ex.Message);
+            }
+            finally
+            {
+                if (reopened != null)
+                {
+                    try { reopened.Close(false); } catch { }
+                }
+            }
+        }
+
+        private void BeginStage(string name)
+        {
+            _currentResult.Stages.Add(new FileJobStageResult
+            {
+                Name = name,
+                State = "running",
+                StartedAt = DateTime.UtcNow
+            });
+        }
+
+        private void PassStage(string name)
+        {
+            var stage = _currentResult?.Stages.LastOrDefault(value =>
+                value.Name == name && value.State == "running");
+            if (stage == null)
+                return;
+            stage.State = "passed";
+            stage.FinishedAt = DateTime.UtcNow;
+            stage.DurationMs = (long)(stage.FinishedAt.Value - stage.StartedAt.Value).TotalMilliseconds;
+        }
+
+        private void AddSkippedStage(string name, string reason)
+        {
+            var now = DateTime.UtcNow;
+            _currentResult.Stages.Add(new FileJobStageResult
+            {
+                Name = name,
+                State = "skipped",
+                StartedAt = now,
+                FinishedAt = now,
+                Details = new JObject { ["reason"] = reason }
+            });
+        }
+
+        private void FailRunningStage(string code, string message)
+        {
+            var stage = _currentResult?.Stages.LastOrDefault(value => value.State == "running");
+            if (stage == null)
+                return;
+            stage.State = "failed";
+            stage.ErrorCode = code;
+            stage.Details = new JObject { ["message"] = message };
+            stage.FinishedAt = DateTime.UtcNow;
+            stage.DurationMs = (long)(stage.FinishedAt.Value - stage.StartedAt.Value).TotalMilliseconds;
         }
 
         private static WorksetConfiguration CreateWorksetConfiguration(string mode)
@@ -453,6 +700,7 @@ namespace RvtMcp.Plugin.Batch
         {
             _pendingUiClose = new PendingUiClose
             {
+                Application = application,
                 Item = item,
                 RunningPath = runningPath,
                 ResultPath = resultPath,
@@ -477,15 +725,18 @@ namespace RvtMcp.Plugin.Batch
             {
                 if (pending.State == "completed")
                 {
+                    PassStage("close");
                     if (pending.IsWorkshared)
                         FinalizeWorksharedDirectSave(pending.Item, pending.CommitManifest);
                     else
                         VerifySavedResultAndBackup(pending.ResultPath, pending.BackupsBefore);
+                    RunReopenVerification(pending.Application, pending.ResultPath, pending.IsWorkshared);
                 }
                 Complete(pending.Item, pending.RunningPath, pending.State, pending.Reason, pending.Error);
             }
             catch (Exception ex)
             {
+                FailRunningStage(ex.GetType().Name, ex.Message);
                 Complete(pending.Item, pending.RunningPath, FailureState(pending.CommitManifest), ex.GetType().Name, ex.ToString());
             }
             finally
@@ -721,6 +972,7 @@ namespace RvtMcp.Plugin.Batch
 
         private sealed class PendingUiClose
         {
+            public UIApplication Application { get; set; }
             public FileJobItem Item { get; set; }
             public string RunningPath { get; set; }
             public string ResultPath { get; set; }

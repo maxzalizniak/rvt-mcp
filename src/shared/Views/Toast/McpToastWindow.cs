@@ -259,10 +259,14 @@ namespace RvtMcp.Plugin.Views.Toast
 
         public void AnimateToPosition(double top, double left)
         {
+            if (!ToastAnimationPolicy.IsFinite(top) || !ToastAnimationPolicy.IsFinite(left))
+                return;
             var duration = TimeSpan.FromMilliseconds(200);
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            BeginAnimation(TopProperty, new DoubleAnimation(top, duration) { EasingFunction = ease });
-            BeginAnimation(LeftProperty, new DoubleAnimation(left, duration) { EasingFunction = ease });
+            var fromTop = ToastAnimationPolicy.ResolveOrigin(Top, top);
+            var fromLeft = ToastAnimationPolicy.ResolveOrigin(Left, left);
+            BeginAnimation(TopProperty, new DoubleAnimation(fromTop, top, duration) { EasingFunction = ease });
+            BeginAnimation(LeftProperty, new DoubleAnimation(fromLeft, left, duration) { EasingFunction = ease });
         }
 
         public void StartAutoDismiss()

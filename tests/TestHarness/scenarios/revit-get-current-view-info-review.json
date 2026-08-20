@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "id": "revit-get-current-view-info-review",
+  "tool": "revit_get_current_view_info",
+  "title": "Показати контракт активного виду на малій моделі",
+  "profile": "review",
+  "tags": ["pilot", "read-only", "human-review"],
+  "supported_revit_versions": [2025, 2026],
+  "fixture_id": "minimal-project",
+  "observations_before": [
+    { "id": "open", "tool": "revit_open_document", "params": { "path": "${work_file}" } }
+  ],
+  "act": { "id": "current", "tool": "revit_get_current_view_info", "params": {} },
+  "observations_after": [],
+  "assertions": [
+    { "type": "exists", "actual": "$.calls.current.result.data.viewId", "message": "Активний вид має стабільний Revit element id." },
+    { "type": "exists", "actual": "$.calls.current.result.data.viewName", "message": "Відповідь містить назву активного виду." },
+    { "type": "duration_under", "actual": "$.calls.current.duration_ms", "expected": 5000, "message": "Read-only запит вкладається у smoke-бюджет." }
+  ],
+  "reset_policy": "keep_open",
+  "evidence": ["structured_result", "open_test_copy"],
+  "budgets": { "tool_call_ms": 5000 }
+}

@@ -737,7 +737,8 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
             string workshared_save_mode = WorksharedCentralJobPolicy.DefaultSaveMode,
             string workset_open_mode = "open_all",
             bool allow_version_upgrade = false,
-            string version_policy = FileVersionPolicy.DefaultPolicy)
+            string version_policy = FileVersionPolicy.DefaultPolicy,
+            string preflight_level = "standard")
         {
             try
             {
@@ -745,7 +746,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                 return JsonConvert.SerializeObject(FileJobManager.Start(
                     new[] { path }, target_version, version_policy, System.Text.Json.JsonSerializer.Serialize(steps ?? Array.Empty<JsonElement>()), 1, open_mode, save_mode,
                     audit_on_open, output_directory, 0, inactivity_timeout_seconds, config.BatchMaxWorkersOrDefault,
-                    workshared_mode, workshared_save_mode, workset_open_mode, allow_version_upgrade), Formatting.Indented);
+                    workshared_mode, workshared_save_mode, workset_open_mode, allow_version_upgrade, preflight_level), Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
         }
@@ -766,7 +767,8 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
             string workshared_save_mode = WorksharedCentralJobPolicy.DefaultSaveMode,
             string workset_open_mode = "open_all",
             bool allow_version_upgrade = false,
-            string version_policy = FileVersionPolicy.DefaultPolicy)
+            string version_policy = FileVersionPolicy.DefaultPolicy,
+            string preflight_level = "standard")
         {
             try
             {
@@ -774,7 +776,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                 return JsonConvert.SerializeObject(FileJobManager.Start(
                     inputs, target_version, version_policy, System.Text.Json.JsonSerializer.Serialize(steps ?? Array.Empty<JsonElement>()), worker_count, open_mode, save_mode,
                     audit_on_open, output_directory, worker_start_delay_ms, inactivity_timeout_seconds, config.BatchMaxWorkersOrDefault,
-                    workshared_mode, workshared_save_mode, workset_open_mode, allow_version_upgrade), Formatting.Indented);
+                    workshared_mode, workshared_save_mode, workset_open_mode, allow_version_upgrade, preflight_level), Formatting.Indented);
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
         }

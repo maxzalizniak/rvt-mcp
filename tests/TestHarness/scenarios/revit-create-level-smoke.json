@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "revit-create-level-smoke",
+  "tool": "revit_create_level",
+  "title": "Створити один рівень у disposable copy",
+  "profile": "smoke",
+  "tags": ["pilot", "mutation", "undo"],
+  "supported_revit_versions": [2025, 2026],
+  "fixture_id": "minimal-project",
+  "observations_before": [
+    { "id": "open", "tool": "revit_open_document", "params": { "path": "${work_file}" } }
+  ],
+  "act": { "id": "create", "tool": "revit_create_level", "params": { "elevation": 6000, "name": "Harness Created Level" } },
+  "observations_after": [
+    { "id": "close", "tool": "revit_close_document", "params": { "save": false, "discard_changes": true } }
+  ],
+  "assertions": [
+    { "type": "equal", "actual": "$.calls.create.result.data.name", "expected": "Harness Created Level", "message": "Створено рівень з очікуваною назвою." },
+    { "type": "equal", "actual": "$.calls.create.result.data.elevationMm", "expected": 6000.0, "message": "Висота повертається у міліметрах." },
+    { "type": "exists", "actual": "$.calls.create.result.data.elementId", "message": "Мутація повертає id створеного елемента." }
+  ],
+  "reset_policy": "close_discard",
+  "evidence": ["structured_result"],
+  "budgets": { "tool_call_ms": 10000 }
+}

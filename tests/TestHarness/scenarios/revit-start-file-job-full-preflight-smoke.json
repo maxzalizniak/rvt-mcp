@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "id": "revit-start-file-job-full-preflight-smoke",
+  "tool": "revit_start_file_job",
+  "title": "Виконати повний file-job preflight і перевірити збережену copy",
+  "profile": "smoke",
+  "tags": ["pilot", "positive", "file-job", "full-preflight", "persistence"],
+  "supported_revit_versions": [2025, 2026],
+  "fixture_id": "minimal-project",
+  "observations_before": [],
+  "act": {
+    "id": "start",
+    "tool": "revit_start_file_job",
+    "params": {
+      "path": "${work_file}",
+      "target_version": "${revit_year}",
+      "steps": [],
+      "open_mode": "background",
+      "save_mode": "copy",
+      "output_directory": "${run_dir}\\work\\output",
+      "version_policy": "same_version_only",
+      "preflight_level": "full"
+    },
+    "await_file_job": true,
+    "timeout_ms": 120000,
+    "poll_interval_ms": 1000
+  },
+  "observations_after": [],
+  "assertions": [
+    { "type": "equal", "actual": "$.calls.start.completion.data.counts.completed", "expected": 1, "message": "File job створив одну перевірену copy." },
+    { "type": "equal", "actual": "$.calls.start.completion.data.counts.failed", "expected": 0, "message": "Full preflight smoke не має failed item." },
+    { "type": "equal", "actual": "$.calls.start.completion.data.results[0].stages[4].name", "expected": "SaveAs canary", "message": "Timeline містить SaveAs canary перед source open." },
+    { "type": "equal", "actual": "$.calls.start.completion.data.results[0].stages[4].state", "expected": "passed", "message": "SaveAs canary успішний." },
+    { "type": "equal", "actual": "$.calls.start.completion.data.results[0].stages[5].name", "expected": "open/upgrade", "message": "Source open відбувся лише після preflight stages." },
+    { "type": "equal", "actual": "$.calls.start.completion.data.results[0].stages[9].state", "expected": "passed", "message": "Збережена copy повторно відкрилася для verification." },
+    { "type": "file_exists", "actual": "$.calls.start.completion.data.results[0].OutputPath", "message": "Збережена RVT copy існує як evidence." }
+  ],
+  "reset_policy": "save_evidence",
+  "evidence": ["file_job_stage_timeline", "saved_copy", "reopen_verification"],
+  "budgets": { "saveas_canary_ms": 15000 }
+}

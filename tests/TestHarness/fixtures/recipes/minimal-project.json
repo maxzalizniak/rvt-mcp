@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "id": "minimal-project",
+  "recipe_version": 1,
+  "kind": "generated",
+  "supported_versions": [2022, 2023, 2024, 2025, 2026, 2027],
+  "unit_system": "metric",
+  "builder": {
+    "document_kind": "project",
+    "file_name": "minimal-project.rvt",
+    "levels": [
+      { "name": "Harness Level 0", "elevation_mm": 0 },
+      { "name": "Harness Level 1", "elevation_mm": 3000 }
+    ],
+    "views": [
+      { "kind": "floor_plan", "name": "Harness Plan", "level": "Harness Level 0" },
+      { "kind": "three_dimensional", "name": "Harness 3D" }
+    ]
+  },
+  "expected_inventory": {
+    "document_kind": "project",
+    "levels": 2,
+    "named_views": ["Harness Plan", "Harness 3D"]
+  },
+  "dependencies": []
+}

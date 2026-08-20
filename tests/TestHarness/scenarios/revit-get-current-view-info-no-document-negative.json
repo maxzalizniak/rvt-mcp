@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "revit-get-current-view-info-no-document-negative",
+  "tool": "revit_get_current_view_info",
+  "title": "Повернути контрольовану помилку без відкритого документа",
+  "profile": "contract",
+  "tags": ["pilot", "negative", "read-only", "no-document"],
+  "supported_revit_versions": [2025, 2026],
+  "fixture_id": null,
+  "observations_before": [],
+  "act": {
+    "id": "current",
+    "tool": "revit_get_current_view_info",
+    "params": {},
+    "expect_error": true
+  },
+  "observations_after": [],
+  "assertions": [
+    { "type": "equal", "actual": "$.calls.current.is_error", "expected": true, "message": "Без документа tool повертає MCP error, а не порожню або неправдиву відповідь." },
+    { "type": "equal", "actual": "$.calls.current.result.content[0].text", "expected": "Error: No document is open.", "message": "Помилка точно відрізняє відсутній документ від недоступного Revit target." }
+  ],
+  "reset_policy": "baseline_restore",
+  "evidence": ["structured_error"],
+  "budgets": { "tool_call_ms": 5000 }
+}

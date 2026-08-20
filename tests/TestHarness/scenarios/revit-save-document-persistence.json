@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "id": "revit-save-document-persistence",
+  "tool": "revit_save_document",
+  "title": "Зберегти disposable copy і повторно відкрити",
+  "profile": "persistence",
+  "tags": ["pilot", "persistence", "save-reopen"],
+  "supported_revit_versions": [2025, 2026],
+  "fixture_id": "minimal-project",
+  "observations_before": [
+    { "id": "open", "tool": "revit_open_document", "params": { "path": "${work_file}" } },
+    { "id": "create", "tool": "revit_create_level", "params": { "elevation": 9000, "name": "Harness Persisted Level" } }
+  ],
+  "act": { "id": "save", "tool": "revit_save_document", "params": { "compact": true } },
+  "observations_after": [
+    { "id": "close", "tool": "revit_close_document", "params": { "save": false, "discard_changes": true } },
+    { "id": "reopen", "tool": "revit_open_document", "params": { "path": "${work_file}" } },
+    { "id": "verify", "tool": "revit_get_current_view_info", "params": {} },
+    { "id": "final_close", "tool": "revit_close_document", "params": { "save": false, "discard_changes": true } }
+  ],
+  "assertions": [
+    { "type": "equal", "actual": "$.calls.save.result.data.action", "expected": "save", "message": "Save повернув підтвердження виконаної операції." },
+    { "type": "exists", "actual": "$.calls.verify.result.data.viewId", "message": "Збережена copy повторно відкривається й читається." }
+  ],
+  "reset_policy": "save_evidence",
+  "evidence": ["saved_work_copy", "structured_result"],
+  "budgets": { "save_ms": 15000, "reopen_ms": 30000 }
+}

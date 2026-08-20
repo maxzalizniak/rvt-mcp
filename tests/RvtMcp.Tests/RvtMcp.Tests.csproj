@@ -20,6 +20,7 @@
     <Compile Include="..\..\src\shared\Security\ErrorSanitizer.cs" Link="Shared\ErrorSanitizer.cs" />
     <Compile Include="..\..\src\shared\Security\McpResponsePrivacy.cs" Link="Shared\McpResponsePrivacy.cs" />
     <Compile Include="..\..\src\shared\Security\PathAllowlist.cs" Link="Shared\PathAllowlist.cs" />
+    <Compile Include="..\..\src\shared\Views\Toast\ToastAnimationPolicy.cs" Link="Shared\ToastAnimationPolicy.cs" />
     <Compile Include="..\..\src\shared\Logging\McpLogger.cs" Link="Shared\McpLogger.cs" />
     <Compile Include="..\..\src\shared\Logging\McpSessionLog.cs" Link="Shared\McpSessionLog.cs" />
     <Compile Include="..\..\src\shared\Logging\SendCodeJournal.cs" Link="Shared\SendCodeJournal.cs" />
@@ -57,6 +58,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\RvtMcp.TestHarness.Core\RvtMcp.TestHarness.Core.csproj" />
     <ProjectReference Include="..\..\src\server\RvtMcp.Server.csproj">
       <AdditionalProperties>UseAppHost=false;OutputPath=$(MSBuildThisFileDirectory)..\server-staging\</AdditionalProperties>
     </ProjectReference>

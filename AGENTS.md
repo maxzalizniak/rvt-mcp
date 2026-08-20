@@ -28,6 +28,15 @@ This file is machine-readable install instructions for AI coding agents (Claude 
 - Персональні feature-гілки завжди створюються від `fork/main`.
 - `upstream/master` використовується лише як reference або база для спеціально запланованої upstream-роботи.
 
+### Маршрутизація тестування й рев'ю інструментів
+
+- Для fixtures, test scenarios, regression, запусків і reports застосовуй project skill `rvt-mcp-test-harness`.
+- Для audit, design review, deprecate або remove публічного MCP tool застосовуй project skill `rvt-mcp-tool-review`.
+- Для звичайного використання rvt-mcp у моделі не завантажуй ці skills.
+- Fixture baseline незмінний; mutation, save та upgrade виконуються лише на copy-on-run.
+- Профіль `certification` і важкі моделі запускаються лише за прямою вказівкою користувача.
+- Не переходь до зміни public tool без зафіксованого рішення користувача й підтвердження change set відповідного блока.
+
 1. **Preview every change.** Use `-WhatIf`, `--dry-run`, or a printed diff before any write. Tell the user the exact file path and the exact change.
 2. **Use the client setup ZIP for client machines.** Do not fall back to `dotnet tool install`, source build, or repo clone unless the user explicitly asks for developer installation.
 3. **Two explicit approval gates — do not collapse without the user saying so:**

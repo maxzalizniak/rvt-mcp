@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "revit-start-file-job-preflight-output-collision",
+  "tool": "revit_start_file_job",
+  "title": "Зупинити file job на I/O preflight при collision input/output",
+  "profile": "smoke",
+  "tags": ["pilot", "negative", "file-job", "full-preflight", "io"],
+  "supported_revit_versions": [2025, 2026],
+  "fixture_id": "minimal-project",
+  "observations_before": [],
+  "act": {
+    "id": "start",
+    "tool": "revit_start_file_job",
+    "params": {
+      "path": "${work_file}",
+      "target_version": "${revit_year}",
+      "steps": [],
+      "open_mode": "background",
+      "save_mode": "copy",
+      "output_directory": "${run_dir}\\work",
+      "version_policy": "same_version_only",
+      "preflight_level": "full"
+    },
+    "await_file_job": true,
+    "expect_file_job_failure": true,
+    "timeout_ms": 120000,
+    "poll_interval_ms": 1000
+  },
+  "observations_after": [],
+  "assertions": [
+    { "type": "equal", "actual": "$.calls.start.completion.data.counts.failed", "expected": 1, "message": "Collision input/output дає один очікуваний failed item." },
+    { "type": "equal", "actual": "$.calls.start.completion.data.results[0].stages[3].name", "expected": "I/O preflight", "message": "Помилка виникла саме на I/O preflight." },
+    { "type": "equal", "actual": "$.calls.start.completion.data.results[0].stages[3].state", "expected": "failed", "message": "I/O preflight позначено failed." },
+    { "type": "equal", "actual": "$.calls.start.completion.data.results[0].stages[3].error_code", "expected": "OUTPUT_COLLIDES_WITH_INPUT", "message": "Повернено стабільний collision error code." },
+    { "type": "count", "actual": "$.calls.start.completion.data.results[0].stages", "expected": 4, "message": "SaveAs canary та open/upgrade не починалися після I/O failure." }
+  ],
+  "reset_policy": "save_evidence",
+  "evidence": ["file_job_stage_timeline", "structured_error"],
+  "budgets": { "static_preflight_ms": 5000 }
+}

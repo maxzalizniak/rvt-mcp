@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "revit-start-file-job-upgrade-2019",
+  "tool": "revit_start_file_job",
+  "title": "Оновити tiny Revit 2019 seed в ізольованому worker",
+  "profile": "upgrade",
+  "tags": ["pilot", "upgrade", "isolated-worker"],
+  "supported_revit_versions": [2025, 2026],
+  "fixture_id": "legacy-upgrade-project",
+  "fixture_source_revit_version": 2019,
+  "observations_before": [],
+  "act": {
+    "id": "start",
+    "tool": "revit_start_file_job",
+    "params": {
+      "path": "${work_file}",
+      "target_version": "${revit_year}",
+      "steps": [],
+      "open_mode": "auto",
+      "save_mode": "copy",
+      "output_directory": "${run_dir}\\work\\upgraded",
+      "version_policy": "upgrade_only",
+      "preflight_level": "full"
+    },
+    "await_file_job": true,
+    "timeout_ms": 120000,
+    "poll_interval_ms": 1000
+  },
+  "observations_after": [],
+  "assertions": [
+    { "type": "exists", "actual": "$.calls.start.result.data.job_id", "message": "File job прийнято і повернуто durable job_id." },
+    { "type": "equal", "actual": "$.calls.start.completion.data.state", "expected": "completed", "message": "File job завершився." },
+    { "type": "equal", "actual": "$.calls.start.completion.data.counts.completed", "expected": 1, "message": "Tiny upgrade створив один успішний результат." },
+    { "type": "equal", "actual": "$.calls.start.completion.data.counts.failed", "expected": 0, "message": "Tiny upgrade не має failed item." }
+  ],
+  "reset_policy": "save_evidence",
+  "evidence": ["file_job_log", "upgraded_copy", "reopen_verification"],
+  "budgets": { "tiny_upgrade_ms": 90000 }
+}

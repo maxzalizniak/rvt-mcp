@@ -15,7 +15,20 @@ namespace RvtMcp.Plugin
                 "RvtMcp",
                 "captures"));
 
-        public static string TempDirectory => Path.GetFullPath(Path.GetTempPath());
+        public static string TempDirectory
+        {
+            get
+            {
+                var temp = Path.GetTempPath();
+                if (string.IsNullOrWhiteSpace(temp))
+                {
+                    temp = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "Temp");
+                }
+                return Path.GetFullPath(temp);
+            }
+        }
 
         public static bool IsUnderRoot(string fullPath, string rootDirectory)
         {

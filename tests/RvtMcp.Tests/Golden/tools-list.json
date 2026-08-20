@@ -5951,6 +5951,10 @@
             "description": "",
             "type": "String"
           },
+          "preflight_level": {
+            "description": "",
+            "type": "String"
+          },
           "save_mode": {
             "description": "",
             "type": "String"
@@ -6021,6 +6025,10 @@
             "type": "String"
           },
           "path": {
+            "description": "",
+            "type": "String"
+          },
+          "preflight_level": {
             "description": "",
             "type": "String"
           },
