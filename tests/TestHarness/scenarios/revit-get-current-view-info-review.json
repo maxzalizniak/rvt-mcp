@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "revit-get-current-view-info-review",
+  "tool": "revit_get_current_view_info",
+  "title": "Перевірити structured контракт активного плану й 3D-виду",
+  "profile": "review",
+  "tags": ["pilot", "read-only", "human-review"],
+  "supported_revit_versions": [2025, 2026],
+  "fixture_id": "minimal-project",
+  "observations_before": [
+    { "id": "open", "tool": "revit_open_document", "params": { "path": "${work_file}" } }
+  ],
+  "act": { "id": "current", "tool": "revit_get_current_view_info", "params": {} },
+  "observations_after": [
+    { "id": "repeat", "tool": "revit_get_current_view_info", "params": {} },
+    { "id": "activate_3d", "tool": "revit_activate_view", "params": { "view_name": "Harness 3D" } },
+    { "id": "current_3d", "tool": "revit_get_current_view_info", "params": {} },
+    { "id": "documents", "tool": "revit_list_documents", "params": {} },
+    { "id": "close", "tool": "revit_close_document", "params": { "save": false, "discard_changes": true } }
+  ],
+  "assertions": [
+    { "type": "equal", "actual": "$.calls.current.result.data.viewName", "expected": "Harness Plan", "message": "Початково активний Harness Plan." },
+    { "type": "equal", "actual": "$.calls.current.result.data.viewType", "expected": "EngineeringPlan", "message": "viewType зберігає фактичний Revit enum string." },
+    { "type": "equal", "actual": "$.calls.current.result.data.levelName", "expected": "Harness Level 0", "message": "План пов'язаний з Harness Level 0." },
+    { "type": "exists", "actual": "$.calls.current.result.data.viewId", "message": "Відповідь містить document-local viewId." },
+    { "type": "exists", "actual": "$.calls.current.result.data.viewUniqueId", "message": "Відповідь містить viewUniqueId." },
+    { "type": "exists", "actual": "$.calls.current.result.data.documentTitle", "message": "Відповідь містить documentTitle." },
+    { "type": "equal", "actual": "$.calls.current.result.structured_content.viewName", "expected": "Harness Plan", "message": "structuredContent узгоджений із JSON fallback для плану." },
+    { "type": "equal", "actual": "$.calls.repeat.result.data.viewName", "expected": "Harness Plan", "message": "Повторний idempotent call повертає той самий активний план." },
+    { "type": "equal", "actual": "$.calls.current_3d.result.data.viewName", "expected": "Harness 3D", "message": "Після активації читається Harness 3D." },
+    { "type": "equal", "actual": "$.calls.current_3d.result.data.levelName", "expected": null, "message": "3D-вид не має levelName." },
+    { "type": "equal", "actual": "$.calls.current_3d.result.data.levelId", "expected": null, "message": "3D-вид не має levelId." },
+    { "type": "equal", "actual": "$.calls.current_3d.result.structured_content.levelName", "expected": null, "message": "Nullable levelName однаковий у structuredContent." },
+    { "type": "equal", "actual": "$.calls.documents.result.data.documents[?(@.is_active == true)].is_modified", "expected": false, "message": "Read-only calls не модифікують generated copy." },
+    { "type": "duration_under", "actual": "$.calls.current.duration_ms", "expected": 5000, "message": "Перший read-only call вкладається у 5 секунд." },
+    { "type": "duration_under", "actual": "$.calls.repeat.duration_ms", "expected": 5000, "message": "Повторний read-only call вкладається у 5 секунд." },
+    { "type": "duration_under", "actual": "$.calls.current_3d.duration_ms", "expected": 5000, "message": "3D read-only call вкладається у 5 секунд." }
+  ],
+  "reset_policy": "close_discard",
+  "evidence": ["structured_result", "generated_copy", "baseline_hash"],
+  "budgets": { "tool_call_ms": 5000 }
+}

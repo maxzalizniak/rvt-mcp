@@ -3301,7 +3301,7 @@
     },
     {
       "name": "revit_get_current_view_info",
-      "description_hash": "sha256:599528b482b0c92c35c4a1a9e8753b5a57b3ffd9b69fb51e96c6cd0fde504f2d",
+      "description_hash": "sha256:11a91fa9900eb2ebfcc37c8bc2b11bd06a2d19df61685cbe512fc2ef2b6439bf",
       "inputSchema": {
         "properties": {},
         "required": [],

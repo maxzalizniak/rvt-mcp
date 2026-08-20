@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bimwright.dev/rvt-mcp/test-harness/fixture-manifest.schema.json",
+  "title": "rvt-mcp local fixture manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "recipe_version", "revit_year", "revit_build", "locale", "builder_version", "created_utc", "sha256", "size", "inventory", "dependency_hashes"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "id": { "type": "string" },
+    "recipe_version": { "type": "integer", "minimum": 1 },
+    "revit_year": { "type": "integer", "minimum": 2019, "maximum": 2027 },
+    "revit_build": { "type": "string", "minLength": 1 },
+    "locale": { "type": "string", "minLength": 1 },
+    "builder_version": { "type": "string", "minLength": 1 },
+    "created_utc": { "type": "string", "format": "date-time" },
+    "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+    "size": { "type": "integer", "minimum": 1 },
+    "inventory": { "type": "object" },
+    "dependency_hashes": { "type": "object", "additionalProperties": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" } }
+  }
+}

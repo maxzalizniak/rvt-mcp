@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bimwright.dev/rvt-mcp/test-harness/seed-release-manifest.schema.json",
+  "title": "rvt-mcp seed release manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "repository", "asset_pattern", "seeds"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "repository": { "type": "string", "pattern": "^[^/]+/[^/]+$" },
+    "asset_pattern": { "type": "string" },
+    "seeds": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fixture_id", "revit_year", "release_tag", "asset", "sha256"],
+        "properties": {
+          "fixture_id": { "type": "string" },
+          "revit_year": { "type": "integer", "minimum": 2019, "maximum": 2027 },
+          "release_tag": { "type": "string" },
+          "asset": { "type": "string", "pattern": "\\.zip$" },
+          "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" }
+        }
+      }
+    }
+  }
+}

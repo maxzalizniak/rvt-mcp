@@ -305,7 +305,11 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
 
         private static IMcpServerBuilder RegisterToolsets(IMcpServerBuilder mcp, HashSet<string> enabled, RvtMcpConfig config)
         {
-            if (enabled.Contains("query"))      mcp = mcp.WithTools<QueryTools>();
+            if (enabled.Contains("query"))
+            {
+                mcp = mcp.WithTools<QueryTools>();
+                mcp = mcp.WithTools(new[] { CurrentViewTools.CreateTool() });
+            }
             if (enabled.Contains("create"))     mcp = mcp.WithTools<CreateTools>();
             if (enabled.Contains("modify"))     mcp = mcp.WithTools<ModifyTools>();
             if (enabled.Contains("delete"))     mcp = mcp.WithTools<DeleteTools>();
@@ -340,7 +344,11 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
         private static Type[] ResolveRegisteredToolTypes(HashSet<string> enabled, RvtMcpConfig config)
         {
             var types = new List<Type>();
-            if (enabled.Contains("query"))      types.Add(typeof(QueryTools));
+            if (enabled.Contains("query"))
+            {
+                types.Add(typeof(QueryTools));
+                types.Add(typeof(CurrentViewTools));
+            }
             if (enabled.Contains("create"))     types.Add(typeof(CreateTools));
             if (enabled.Contains("modify"))     types.Add(typeof(ModifyTools));
             if (enabled.Contains("delete"))     types.Add(typeof(DeleteTools));
@@ -880,20 +888,80 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
         }
     }
 
+    #nullable enable
+    [McpServerToolType, Toolset("query")]
+    public static class CurrentViewTools
+    {
+        internal const string ToolName = "revit_get_current_view_info";
+        internal const string ToolTitle = "Get Current Revit View Information";
+        internal const string ToolDescription =
+            "Get identity and display information for the active Revit view. " +
+            "Use before view-sensitive operations to confirm the active view, associated level, scale, detail level, display style, and document. " +
+            "viewType is the actual Revit enum string and may be EngineeringPlan; viewId and levelId are document-local identifiers.";
+
+        [McpServerTool(Name = "revit_get_current_view_info",
+            Title = ToolTitle,
+            ReadOnly = true,
+            Idempotent = true,
+            OpenWorld = false)]
+        [System.ComponentModel.Description(ToolDescription)]
+        public static Task<ModelContextProtocol.Protocol.CallToolResult> GetCurrentViewInfo() =>
+            ToolGateway.SendStructuredToRevit<CurrentViewInfoResult>("get_current_view_info");
+
+        internal static McpServerTool CreateTool(Func<Task<JObject>>? send = null)
+        {
+            Func<Task<ModelContextProtocol.Protocol.CallToolResult>> handler = send == null
+                ? GetCurrentViewInfo
+                : () => StructuredToolResultGateway.ExecuteAsync<CurrentViewInfoResult>(send);
+
+            return StructuredToolAdapter.Create<CurrentViewInfoResult>(handler, new McpServerToolCreateOptions
+            {
+                Name = ToolName,
+                Title = ToolTitle,
+                Description = ToolDescription,
+                ReadOnly = true,
+                Idempotent = true,
+                OpenWorld = false
+            });
+        }
+    }
+
+    internal sealed record CurrentViewInfoResult(
+        [property: JsonProperty("viewId", Required = Required.Always)]
+        [property: System.Text.Json.Serialization.JsonPropertyName("viewId")]
+        long ViewId,
+        [property: JsonProperty("viewUniqueId", Required = Required.Always)]
+        [property: System.Text.Json.Serialization.JsonPropertyName("viewUniqueId")]
+        string ViewUniqueId,
+        [property: JsonProperty("viewName", Required = Required.Always)]
+        [property: System.Text.Json.Serialization.JsonPropertyName("viewName")]
+        string ViewName,
+        [property: JsonProperty("viewType", Required = Required.Always)]
+        [property: System.Text.Json.Serialization.JsonPropertyName("viewType")]
+        string ViewType,
+        [property: JsonProperty("levelName", Required = Required.AllowNull)]
+        [property: System.Text.Json.Serialization.JsonPropertyName("levelName")]
+        string? LevelName,
+        [property: JsonProperty("levelId", Required = Required.AllowNull)]
+        [property: System.Text.Json.Serialization.JsonPropertyName("levelId")]
+        long? LevelId,
+        [property: JsonProperty("scale", Required = Required.Always)]
+        [property: System.Text.Json.Serialization.JsonPropertyName("scale")]
+        int Scale,
+        [property: JsonProperty("detailLevel", Required = Required.Always)]
+        [property: System.Text.Json.Serialization.JsonPropertyName("detailLevel")]
+        string DetailLevel,
+        [property: JsonProperty("displayStyle", Required = Required.Always)]
+        [property: System.Text.Json.Serialization.JsonPropertyName("displayStyle")]
+        string DisplayStyle,
+        [property: JsonProperty("documentTitle", Required = Required.Always)]
+        [property: System.Text.Json.Serialization.JsonPropertyName("documentTitle")]
+        string DocumentTitle);
+    #nullable restore
+
     [McpServerToolType, Toolset("query")]
     public class QueryTools
     {
-        [McpServerTool(Name = "revit_get_current_view_info", ReadOnly = true, Idempotent = true), System.ComponentModel.Description("Get active view info. Returns viewName, viewType (FloorPlan/Section/3D/Sheet), level, scale, detailLevel, displayStyle. Call before creating elements to know active level.")]
-        public static async Task<string> GetCurrentViewInfo()
-        {
-            try
-            {
-                var result = await ToolGateway.SendToRevit("get_current_view_info");
-                return JsonConvert.SerializeObject(result, Formatting.Indented);
-            }
-            catch (Exception ex) { return $"Error: {ex.Message}"; }
-        }
-
         [McpServerTool(Name = "revit_get_selected_elements", ReadOnly = true, Idempotent = true), System.ComponentModel.Description("Get currently selected Revit elements. Returns array of {id, name, category, typeName}. Call before operating on user selection (color, delete, move).")]
         public static async Task<string> GetSelectedElements()
         {
