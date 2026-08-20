@@ -48,6 +48,7 @@
        to the test project. Required for RvtMcpConfigTests + ToolsListSnapshotTests. -->
   <ItemGroup>
     <InternalsVisibleTo Include="RvtMcp.Tests" />
+    <InternalsVisibleTo Include="RvtMcp.StructuredProtocolFixture" />
   </ItemGroup>
 
   <ItemGroup>
