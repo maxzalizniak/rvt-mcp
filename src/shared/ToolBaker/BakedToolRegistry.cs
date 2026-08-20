@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using Microsoft.Data.Sqlite;
@@ -268,7 +269,7 @@ ORDER BY name";
 
                     sawRunEvent = true;
                     if (evt == "run_succeeded" &&
-                        DateTimeOffset.TryParse(entry.Value<string>("at"), out var at) &&
+                        TryParseTimestamp(entry["at"], out var at) &&
                         at >= cutoff)
                     {
                         count++;
@@ -285,7 +286,42 @@ ORDER BY name";
 
         private static DateTimeOffset ParseTimestamp(string value)
         {
-            return DateTimeOffset.TryParse(value, out var timestamp) ? timestamp : DateTimeOffset.MinValue;
+            return DateTimeOffset.TryParse(
+                value,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind,
+                out var timestamp)
+                ? timestamp
+                : DateTimeOffset.MinValue;
+        }
+
+        private static bool TryParseTimestamp(JToken token, out DateTimeOffset timestamp)
+        {
+            timestamp = DateTimeOffset.MinValue;
+            if (token == null || token.Type == JTokenType.Null)
+                return false;
+
+            if (token.Type == JTokenType.Date && token is JValue dateValue)
+            {
+                if (dateValue.Value is DateTimeOffset offset)
+                {
+                    timestamp = offset;
+                    return true;
+                }
+
+                if (dateValue.Value is DateTime dateTime)
+                {
+                    timestamp = new DateTimeOffset(dateTime);
+                    return true;
+                }
+            }
+
+            return token.Type == JTokenType.String &&
+                   DateTimeOffset.TryParse(
+                       token.Value<string>(),
+                       CultureInfo.InvariantCulture,
+                       DateTimeStyles.RoundtripKind,
+                       out timestamp);
         }
 
         private static string UpdateCompatMap(string compatMap, string revitVersion, bool success, string error, string now)
