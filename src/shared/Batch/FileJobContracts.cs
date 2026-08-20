@@ -18,6 +18,7 @@ namespace RvtMcp.Plugin.Batch
         public string WorksetOpenMode { get; set; } = "open_all";
         public bool AllowVersionUpgrade { get; set; }
         public bool AuditOnOpen { get; set; }
+        public string PreflightLevel { get; set; } = "standard";
         public string OutputDirectory { get; set; }
         public DateTime CreatedUtc { get; set; }
         public int InitialWorkerCount { get; set; } = 1;
@@ -77,6 +78,26 @@ namespace RvtMcp.Plugin.Batch
         public DateTime FinishedUtc { get; set; }
         public JArray Steps { get; set; } = new JArray();
         public JArray Dialogs { get; set; } = new JArray();
+        [Newtonsoft.Json.JsonProperty("stages")]
+        public List<FileJobStageResult> Stages { get; set; } = new List<FileJobStageResult>();
+    }
+
+    public sealed class FileJobStageResult
+    {
+        [Newtonsoft.Json.JsonProperty("name")]
+        public string Name { get; set; }
+        [Newtonsoft.Json.JsonProperty("state")]
+        public string State { get; set; }
+        [Newtonsoft.Json.JsonProperty("started_at")]
+        public DateTime? StartedAt { get; set; }
+        [Newtonsoft.Json.JsonProperty("finished_at")]
+        public DateTime? FinishedAt { get; set; }
+        [Newtonsoft.Json.JsonProperty("duration_ms")]
+        public long DurationMs { get; set; }
+        [Newtonsoft.Json.JsonProperty("error_code")]
+        public string ErrorCode { get; set; }
+        [Newtonsoft.Json.JsonProperty("details")]
+        public JObject Details { get; set; }
     }
 
     public sealed class WorksharedCommitManifest

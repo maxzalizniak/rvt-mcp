@@ -8,6 +8,13 @@ using System.Threading.Tasks;
 
 namespace RvtMcp.Server
 {
+    internal sealed class SessionEnsureResult
+    {
+        public DiscoveredRevit Target { get; set; }
+        public bool Reused { get; set; }
+        public bool Started => !Reused;
+    }
+
     internal sealed class HostResourceSnapshot
     {
         public int LogicalProcessors { get; set; }
@@ -82,22 +89,62 @@ namespace RvtMcp.Server
             };
         }
 
-        internal static async Task<DiscoveredRevit> EnsureSessionAsync(
+        internal static async Task<SessionEnsureResult> EnsureSessionAsync(
             string version, string role, bool reuseExisting, TimeSpan timeout)
         {
             ValidateVersion(version);
             role = NormalizeRole(role);
+            var owner = SessionOwnership.Current;
+            if (role == "test" && !owner.IsAvailable)
+                throw new InvalidOperationException(
+                    "TEST_SESSION_OWNER_REQUIRED: Set RVT_MCP_SESSION_OWNER or run from a Codex task with CODEX_THREAD_ID.");
 
             var existing = AuthToken.ListAvailable()
                 .Where(d => d.Year == version && d.Role == role)
+                .Where(d => role != "test" || string.Equals(d.OwnerId, owner.OwnerId, StringComparison.OrdinalIgnoreCase))
                 .ToArray();
-            if (reuseExisting && existing.Length == 1) return existing[0];
+            if (reuseExisting && existing.Length == 1)
+                return new SessionEnsureResult { Target = existing[0], Reused = true };
             if (reuseExisting && existing.Length > 1)
                 throw new InvalidOperationException(
                     "Multiple Revit instances match this request. Call revit_list_available_targets and choose target_id.");
+            if (!reuseExisting && role == "test" && existing.Length > 0)
+                throw new InvalidOperationException(
+                    "TEST_SESSION_ALREADY_EXISTS: This task already owns a test Revit for the requested year.");
 
             var exe = ResolveRevitExe(version);
             var before = new HashSet<int>(AuthToken.ListAvailable().Select(d => d.Pid));
+            Process process = null;
+            if (role == "test")
+            {
+                await StartDetachedTestRevitAsync(exe, owner.OwnerId).ConfigureAwait(false);
+            }
+            else
+            {
+                var startInfo = CreateRevitStartInfo(exe, role, null);
+                process = Process.Start(startInfo)
+                    ?? throw new InvalidOperationException("Revit process could not be started.");
+            }
+
+            var deadline = DateTime.UtcNow + timeout;
+            while (DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(1000).ConfigureAwait(false);
+                var found = AuthToken.ListAvailable().FirstOrDefault(d =>
+                    d.Year == version && d.Role == role && !before.Contains(d.Pid) &&
+                    (process == null || d.Pid == process.Id) &&
+                    (role != "test" || string.Equals(d.OwnerId, owner.OwnerId, StringComparison.OrdinalIgnoreCase)));
+                if (found != null) return new SessionEnsureResult { Target = found, Reused = false };
+                if (process != null && process.HasExited)
+                    throw new InvalidOperationException("Revit exited before the rvt-mcp add-in advertised a target.");
+            }
+
+            throw new TimeoutException(
+                "Revit started but the rvt-mcp add-in did not advertise a target within " + timeout.TotalSeconds + " seconds.");
+        }
+
+        private static ProcessStartInfo CreateRevitStartInfo(string exe, string role, string ownerId)
+        {
             var startInfo = new ProcessStartInfo(exe)
             {
                 UseShellExecute = false,
@@ -105,22 +152,39 @@ namespace RvtMcp.Server
             };
             WindowsUserEnvironment.ApplyTo(startInfo);
             startInfo.Environment["RVT_MCP_SESSION_ROLE"] = role;
-            var process = Process.Start(startInfo)
-                ?? throw new InvalidOperationException("Revit process could not be started.");
+            if (!string.IsNullOrWhiteSpace(ownerId))
+                startInfo.Environment["RVT_MCP_SESSION_OWNER_ID"] = ownerId;
+            return startInfo;
+        }
 
-            var deadline = DateTime.UtcNow + timeout;
-            while (DateTime.UtcNow < deadline)
+        private static async Task StartDetachedTestRevitAsync(string exe, string ownerId)
+        {
+            // The MCP stdio transport terminates the server process tree on disposal. A short-lived
+            // cmd launcher breaks that tree before the harness client exits, while preserving the
+            // task owner environment for the Revit process it starts.
+            var command = Environment.GetEnvironmentVariable("ComSpec")
+                ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+            var startInfo = new ProcessStartInfo(command)
             {
-                await Task.Delay(1000).ConfigureAwait(false);
-                var found = AuthToken.ListAvailable().FirstOrDefault(d =>
-                    d.Year == version && d.Pid == process.Id && !before.Contains(d.Pid));
-                if (found != null) return found;
-                if (process.HasExited)
-                    throw new InvalidOperationException("Revit exited before the rvt-mcp add-in advertised a target.");
-            }
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetDirectoryName(exe)
+            };
+            startInfo.ArgumentList.Add("/d");
+            startInfo.ArgumentList.Add("/s");
+            startInfo.ArgumentList.Add("/c");
+            startInfo.ArgumentList.Add("start");
+            startInfo.ArgumentList.Add(string.Empty);
+            startInfo.ArgumentList.Add(exe);
+            WindowsUserEnvironment.ApplyTo(startInfo);
+            startInfo.Environment["RVT_MCP_SESSION_ROLE"] = "test";
+            startInfo.Environment["RVT_MCP_SESSION_OWNER_ID"] = ownerId;
 
-            throw new TimeoutException(
-                "Revit started but the rvt-mcp add-in did not advertise a target within " + timeout.TotalSeconds + " seconds.");
+            using var launcher = Process.Start(startInfo)
+                ?? throw new InvalidOperationException("Detached Revit launcher could not be started.");
+            await launcher.WaitForExitAsync().ConfigureAwait(false);
+            if (launcher.ExitCode != 0)
+                throw new InvalidOperationException("Detached Revit launcher exited with code " + launcher.ExitCode + ".");
         }
 
         internal static string ResolveRevitExe(string version)

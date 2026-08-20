@@ -87,8 +87,9 @@ namespace RvtMcp.Server
             Set(environment, "USERDOMAIN", Environment.UserDomainName);
             Set(environment, "SYSTEMROOT", Environment.GetFolderPath(Environment.SpecialFolder.Windows));
             Set(environment, "windir", Environment.GetFolderPath(Environment.SpecialFolder.Windows));
-            Set(environment, "TEMP", Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar));
-            Set(environment, "TMP", Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar));
+            var temp = ResolveTempDirectory(environment);
+            Set(environment, "TEMP", temp);
+            Set(environment, "TMP", temp);
             Set(environment, "NUMBER_OF_PROCESSORS", Environment.ProcessorCount.ToString());
             Set(environment, "OS", "Windows_NT");
 
@@ -105,6 +106,16 @@ namespace RvtMcp.Server
         {
             if (!string.IsNullOrWhiteSpace(value))
                 environment[name] = value;
+        }
+
+        private static string ResolveTempDirectory(IDictionary<string, string> environment)
+        {
+            if (environment.TryGetValue("TEMP", out var existing) && !string.IsNullOrWhiteSpace(existing))
+                return existing.TrimEnd(Path.DirectorySeparatorChar);
+            var local = environment.TryGetValue("LOCALAPPDATA", out var localAppData)
+                ? localAppData
+                : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return Path.Combine(local, "Temp").TrimEnd(Path.DirectorySeparatorChar);
         }
 
         [DllImport("kernel32.dll")]

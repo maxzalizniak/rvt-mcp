@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "revit-start-file-job-preflight-invalid-code",
+  "tool": "revit_start_file_job",
+  "title": "Зупинити file job на compilation preflight до відкриття моделі",
+  "profile": "smoke",
+  "tags": ["pilot", "negative", "file-job", "full-preflight"],
+  "supported_revit_versions": [2025, 2026],
+  "fixture_id": "minimal-project",
+  "observations_before": [],
+  "act": {
+    "id": "start",
+    "tool": "revit_start_file_job",
+    "params": {
+      "path": "${work_file}",
+      "target_version": "${revit_year}",
+      "steps": [
+        {
+          "tool": "send_code_to_revit",
+          "params": {
+            "code": "this is intentionally invalid C#"
+          }
+        }
+      ],
+      "open_mode": "background",
+      "save_mode": "none",
+      "version_policy": "same_version_only",
+      "preflight_level": "full"
+    },
+    "await_file_job": true,
+    "expect_file_job_failure": true,
+    "timeout_ms": 120000,
+    "poll_interval_ms": 1000
+  },
+  "observations_after": [],
+  "assertions": [
+    { "type": "equal", "actual": "$.calls.start.completion.data.counts.failed", "expected": 1, "message": "Невалідний dynamic code дає один очікуваний failed item." },
+    { "type": "equal", "actual": "$.calls.start.completion.data.results[0].stages[2].name", "expected": "compilation", "message": "Помилка виникла саме на compilation preflight." },
+    { "type": "equal", "actual": "$.calls.start.completion.data.results[0].stages[2].state", "expected": "failed", "message": "Compilation stage позначено failed." },
+    { "type": "equal", "actual": "$.calls.start.completion.data.results[0].stages[2].error_code", "expected": "DYNAMIC_CODE_COMPILATION_FAILED", "message": "Повернено стабільний error code компіляції." },
+    { "type": "count", "actual": "$.calls.start.completion.data.results[0].stages", "expected": 3, "message": "open/upgrade не починався: stage timeline закінчився після compilation." }
+  ],
+  "reset_policy": "save_evidence",
+  "evidence": ["file_job_stage_timeline", "structured_error"],
+  "budgets": { "static_preflight_ms": 5000 }
+}

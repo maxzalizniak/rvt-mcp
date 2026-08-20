@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RevitVersion Condition="'$(RevitVersion)' == ''">2025</RevitVersion>
+    <OutputType>Library</OutputType>
+    <RootNamespace>RvtMcp.FixtureGenerator</RootNamespace>
+    <AssemblyName>RvtMcp.FixtureGenerator</AssemblyName>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(RevitVersion)' == '2019' Or '$(RevitVersion)' == '2020'">
+    <TargetFramework>net47</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(RevitVersion)' == '2021' Or '$(RevitVersion)' == '2022' Or '$(RevitVersion)' == '2023' Or '$(RevitVersion)' == '2024'">
+    <TargetFramework>net48</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(RevitVersion)' == '2025' Or '$(RevitVersion)' == '2026'">
+    <TargetFramework>net8.0-windows7.0</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(RevitVersion)' == '2027'">
+    <TargetFramework>net10.0-windows7.0</TargetFramework>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(RevitVersion)' == '2019'"><RevitApiVersion>2019.2.1</RevitApiVersion></PropertyGroup>
+  <PropertyGroup Condition="'$(RevitVersion)' == '2020'"><RevitApiVersion>2020.2.11</RevitApiVersion></PropertyGroup>
+  <PropertyGroup Condition="'$(RevitVersion)' == '2021'"><RevitApiVersion>2021.1.40</RevitApiVersion></PropertyGroup>
+  <PropertyGroup Condition="'$(RevitVersion)' == '2022'"><RevitApiVersion>2022.1.80</RevitApiVersion></PropertyGroup>
+  <PropertyGroup Condition="'$(RevitVersion)' == '2023'"><RevitApiVersion>2023.1.80</RevitApiVersion></PropertyGroup>
+  <PropertyGroup Condition="'$(RevitVersion)' == '2024'"><RevitApiVersion>2024.2.0</RevitApiVersion></PropertyGroup>
+  <PropertyGroup Condition="'$(RevitVersion)' == '2025'"><RevitApiVersion>2025.1.0</RevitApiVersion></PropertyGroup>
+  <PropertyGroup Condition="'$(RevitVersion)' == '2026'"><RevitApiVersion>2026.1.0</RevitApiVersion></PropertyGroup>
+  <PropertyGroup Condition="'$(RevitVersion)' == '2027'"><RevitApiVersion>2027.0.10</RevitApiVersion></PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPI" Version="$(RevitApiVersion)" PrivateAssets="all" />
+    <PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="$(RevitApiVersion)" PrivateAssets="all" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+</Project>

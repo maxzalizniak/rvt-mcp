@@ -34,9 +34,11 @@ namespace RvtMcp.Server
             string worksharedMode,
             string worksharedSaveMode,
             string worksetOpenMode,
-            bool allowVersionUpgrade)
+            bool allowVersionUpgrade,
+            string preflightLevel)
         {
             ValidateModes(targetVersion, versionPolicy, openMode, saveMode, worksharedMode, worksharedSaveMode, worksetOpenMode);
+            ValidatePreflightLevel(preflightLevel);
             if (workerCount < 1 || workerCount > maxWorkers)
                 throw new ArgumentOutOfRangeException(nameof(workerCount), $"worker_count must be between 1 and {maxWorkers}.");
             ValidateWorkerStartDelay(workerStartDelayMs);
@@ -65,6 +67,7 @@ namespace RvtMcp.Server
                 OpenMode = openMode,
                 SaveMode = saveMode,
                 AuditOnOpen = auditOnOpen,
+                PreflightLevel = string.IsNullOrWhiteSpace(preflightLevel) ? "standard" : preflightLevel.ToLowerInvariant(),
                 OutputDirectory = string.IsNullOrWhiteSpace(outputDirectory) ? null : Path.GetFullPath(outputDirectory),
                 CreatedUtc = DateTime.UtcNow,
                 InitialWorkerCount = workerCount,
@@ -435,6 +438,13 @@ namespace RvtMcp.Server
             if (!new[] { "none", "in_place", "copy" }.Contains(saveMode, StringComparer.OrdinalIgnoreCase))
                 throw new ArgumentException("save_mode must be none, in_place, or copy.");
             WorksharedCentralJobPolicy.ValidateModes(worksharedMode, worksharedSaveMode, worksetOpenMode);
+        }
+
+        private static void ValidatePreflightLevel(string value)
+        {
+            var normalized = string.IsNullOrWhiteSpace(value) ? "standard" : value.ToLowerInvariant();
+            if (normalized != "standard" && normalized != "full")
+                throw new ArgumentException("preflight_level must be 'standard' or 'full'.");
         }
 
         private static Process StartSupervisor(string jobDirectory)

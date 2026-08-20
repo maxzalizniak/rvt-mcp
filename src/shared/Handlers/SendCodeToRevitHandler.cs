@@ -1,9 +1,5 @@
 using System;
-using System.IO;
-using System.Linq;
 using System.Reflection;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Autodesk.Revit.UI;
 using Newtonsoft.Json.Linq;
 
@@ -24,84 +20,17 @@ namespace RvtMcp.Plugin.Handlers
             if (string.IsNullOrWhiteSpace(code))
                 return Fail("code parameter is required.");
 
-            // Wrap user code in a class if it doesn't contain one
-            var fullCode = code;
-            if (!code.Contains("class "))
-            {
-                fullCode = @"
-using System;
-using System.Linq;
-using System.Collections.Generic;
-using Autodesk.Revit.DB;
-using Autodesk.Revit.UI;
-using RvtMcp.Plugin;
-
-public class McpDynamicScript
-{
-    public static object Run(UIApplication app)
-    {
-        var uidoc = app.ActiveUIDocument;
-        var doc = RevitCommandContext.ResolveDocument(app);
-        " + code + @"
-    }
-}";
-            }
-
             try
             {
-                var syntaxTree = CSharpSyntaxTree.ParseText(fullCode);
-
-                // Gather references from loaded assemblies (safe for any .NET runtime)
-                var references = AppDomain.CurrentDomain.GetAssemblies()
-                    .Where(a => !a.IsDynamic && !string.IsNullOrEmpty(a.Location))
-                    .GroupBy(a => a.GetName().Name)
-                    .Select(g => g.OrderByDescending(a => a.GetName().Version).First())
-                    .Select(a => MetadataReference.CreateFromFile(a.Location))
-                    .Cast<MetadataReference>()
-                    .ToArray();
-
-                var compilation = CSharpCompilation.Create(
-                    "McpDynamic_" + Guid.NewGuid().ToString("N").Substring(0, 8),
-                    new[] { syntaxTree },
-                    references,
-                    new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-
-                using (var ms = new MemoryStream())
+                var compilation = DynamicScriptCompiler.Compile(code);
+                if (!compilation.Success)
                 {
-                    var compileResult = compilation.Emit(ms);
-
-                    if (!compileResult.Success)
-                    {
-                        var errors = compileResult.Diagnostics
-                            .Where(d => d.Severity == DiagnosticSeverity.Error)
-                            .Select(d => d.ToString())
-                            .Take(5)
-                            .ToArray();
-                        return Fail("Compilation failed:\n" + string.Join("\n", errors));
-                    }
-
-                    ms.Seek(0, SeekOrigin.Begin);
-                    var assembly = Assembly.Load(ms.ToArray());
-                    var type = assembly.GetType("McpDynamicScript");
-
-                    if (type == null)
-                        return Fail("Class 'McpDynamicScript' not found. Ensure your code defines this class with a static Run(UIApplication) method.");
-
-                    var method = type.GetMethod("Run", BindingFlags.Public | BindingFlags.Static);
-                    if (method == null)
-                        return Fail("Method 'Run(UIApplication)' not found in McpDynamicScript.");
-
-                    var output = method.Invoke(null, new object[] { app });
-                    // Live wire returns raw output so the agent can read structured JSON
-                    // (anonymous objects serialize properly, strings stay strings, numbers stay numbers).
-                    // Persistence paths (McpLogger, McpSessionLog, JournalEntry, bake suggestions, usage
-                    // events) call BakeRedactor independently at write time, so logs/bakes remain redacted.
-                    return CommandResult.Ok(new
-                    {
-                        executed = true,
-                        result = output
-                    });
+                    return Fail(compilation.Error);
                 }
+                var method = DynamicScriptCompiler.LoadRunMethod(compilation);
+                var output = method.Invoke(null, new object[] { app });
+                // Live wire returns raw output so the agent can read structured JSON.
+                return CommandResult.Ok(new { executed = true, result = output });
             }
             catch (TargetInvocationException ex)
             {

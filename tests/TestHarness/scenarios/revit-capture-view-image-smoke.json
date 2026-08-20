@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "revit-capture-view-image-smoke",
+  "tool": "revit_capture_view_image",
+  "title": "Експортувати активний вид у малий PNG",
+  "profile": "smoke",
+  "tags": ["pilot", "visual-evidence", "file-output"],
+  "supported_revit_versions": [2025, 2026],
+  "fixture_id": "minimal-project",
+  "observations_before": [
+    { "id": "open", "tool": "revit_open_document", "params": { "path": "${work_file}" } }
+  ],
+  "act": {
+    "id": "capture",
+    "tool": "revit_capture_view_image",
+    "params": {
+      "pixel_size": 800,
+      "image_format": "png"
+    }
+  },
+  "observations_after": [
+    { "id": "close", "tool": "revit_close_document", "params": { "save": false, "discard_changes": true } }
+  ],
+  "assertions": [
+    { "type": "file_exists", "actual": "$.calls.capture.result.data.saved_path", "message": "Revit створив PNG-файл." },
+    { "type": "equal", "actual": "$.calls.capture.result.data.image_format", "expected": "png", "message": "Формат evidence відповідає запиту." }
+  ],
+  "reset_policy": "close_discard",
+  "evidence": ["screenshot", "structured_result"],
+  "budgets": { "tool_call_ms": 15000 }
+}
