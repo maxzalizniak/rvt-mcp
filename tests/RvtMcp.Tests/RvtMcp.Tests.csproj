@@ -60,6 +60,8 @@
     <ProjectReference Include="..\..\src\server\RvtMcp.Server.csproj">
       <AdditionalProperties>UseAppHost=false;OutputPath=$(MSBuildThisFileDirectory)..\server-staging\</AdditionalProperties>
     </ProjectReference>
+    <ProjectReference Include="..\RvtMcp.StructuredProtocolFixture\RvtMcp.StructuredProtocolFixture.csproj"
+                      ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <ItemGroup>

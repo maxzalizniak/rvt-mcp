@@ -515,7 +515,7 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                 if (stream == null)
                 {
                     var which = target != null ? $"(target={target})" : "(auto-detect R22-R27)";
-                    throw new InvalidOperationException(
+                    throw new RevitTargetUnavailableException(
                         $"Revit MCP plugin not running {which}. Check discovery files in %LOCALAPPDATA%\\RvtMcp\\");
                 }
 
@@ -686,8 +686,17 @@ Tools (prefix revit_<verb>_<noun>, lengths in mm):
                     if (response["data"] != null) envelope["data"] = response["data"];
                     return envelope;
                 }
-                throw new InvalidOperationException(error);
+                throw new RevitToolExecutionException(response.Value<string>("error_code"), error);
             }
+        }
+
+        internal static Task<ModelContextProtocol.Protocol.CallToolResult> SendStructuredToRevit<T>(
+            string command,
+            object parameters = null,
+            int timeoutSeconds = 60)
+        {
+            return StructuredToolResultGateway.ExecuteAsync<T>(
+                () => SendToRevit(command, parameters, timeoutSeconds));
         }
     }
 
